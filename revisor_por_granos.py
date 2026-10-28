@@ -278,6 +278,41 @@ class Revisor(tk.Tk):
         if self.focus_get() is not self.entry:
             accion()
 
+    
+    # ------------------------------ zoom ---------------------------------
+    def ampliar(self):
+        self.zoom = min(self.zoom * 1.25, 5.0)
+        self._actualizar_zoom()
+
+
+    def reducir(self):
+        self.zoom = max(self.zoom / 1.25, 0.2)
+        self._actualizar_zoom()
+
+
+    def restablecer_zoom(self):
+        self.zoom = 1.0
+        self._actualizar_zoom()
+
+
+    def _actualizar_zoom(self):
+
+        if self.imagen_actual is None:
+            return
+
+        ancho = int(self.imagen_actual.width * self.zoom)
+        alto = int(self.imagen_actual.height * self.zoom)
+
+        img = self.imagen_actual.resize(
+            (ancho, alto),
+            Image.Resampling.LANCZOS
+        )
+
+        self._foto = ImageTk.PhotoImage(img, master=self)
+
+        self.lbl_imagen.configure(image=self._foto)
+        self.lbl_imagen.image = self._foto
+
     # ------------------------------ lógica -------------------------------
     def _mostrar(self):
         tarea = self.tareas[self.indice]
@@ -392,6 +427,7 @@ class Revisor(tk.Tk):
                                    "Escribe la clasificación adecuada.")
             return
         self._registrar(False, nueva)
+        self._bloquear_correccion()
         self.focus_set()
         self.siguiente()
 
