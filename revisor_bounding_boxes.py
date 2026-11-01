@@ -11,20 +11,23 @@ Uso:
 - Los resultados se guardan en CSV tras cada decisión y, al reabrir la
   herramienta, se continúa por la primera imagen sin revisar.
 
+Controles de cajas: "Nueva caja" y arrastrar para añadir; "Eliminar caja" y
+hacer clic en una caja azul del modelo para quitarla.
+
 Atajos: C = correcta, I = incorrecta, Enter = confirmar corrección,
         flecha izquierda = imagen anterior, flecha derecha = siguiente.
 """
 
 import csv
+import json
 import sys
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from ultralytics import YOLO
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 EXTENSIONES = {".bmp"}
-MAX_ANCHO, MAX_ALTO = 640, 520
 
 LOGOS = ["logo-ur.png", "logo-seris.png"]
 ALTO_LOGO = 48  
@@ -37,7 +40,7 @@ COLUMNAS = ["imagen", "prediccion", "correcta", "clasificacion_final"]
 def cargar_modelo():
     """Carga tu modelo YOLO de clasificación una sola vez."""
     # Reemplaza "yolo26s-cls.pt" o la ruta de tu peso entrenado (ej. "runs/classify/train/weights/best.pt")
-    ruta_modelo = "C:/Users/ortol/OneDrive/Documentos/Curso 6/TFG Infor/Aplicacion/best_31.pt"
+    ruta_modelo = "C:/Users/ortol/OneDrive/Documentos/Curso 6/TFG Infor/Aplicacion/best.pt"
     
     try:
         modelo = YOLO(ruta_modelo)
@@ -48,15 +51,16 @@ def cargar_modelo():
 
 
 def predecir(modelo, ruta_imagen: Path):
-    """Devuelve etiqueta, confianza e imagen con las boxes dibujadas."""
+    """Devuelve la etiqueta, confianza y detecciones de la imagen."""
 
     if modelo is None:
-        return "Modelo no cargado", None, None
+        return "Modelo no cargado", None, []
 
     try:
         results = modelo(str(ruta_imagen), verbose=False)[0]
 
         boxes = results.boxes
+        detecciones = []
 
         if len(boxes) > 0:
             mejor_idx = int(boxes.conf.argmax())
@@ -65,24 +69,31 @@ def predecir(modelo, ruta_imagen: Path):
             etiqueta = modelo.names[clase_id]
             confianza = float(boxes.conf[mejor_idx].item())
 
+            coordenadas = boxes.xyxy.cpu().tolist()
+            clases = boxes.cls.cpu().tolist()
+            confianzas = boxes.conf.cpu().tolist()
+            for indice, (xyxy, clase, confianza_caja) in enumerate(
+                zip(coordenadas, clases, confianzas)
+            ):
+                detecciones.append({
+                    "indice": indice,
+                    "nombre": modelo.names[int(clase)],
+                    "confianza": float(confianza_caja),
+                    "x1": round(xyxy[0]),
+                    "y1": round(xyxy[1]),
+                    "x2": round(xyxy[2]),
+                    "y2": round(xyxy[3]),
+                })
+
         else:
             etiqueta = "Sin detecciones"
             confianza = None
 
-        # Dibujar las bounding boxes sobre la imagen
-        imagen_boxes = results.plot()
-
-        # YOLO devuelve una imagen en formato BGR.
-        # PIL necesita RGB.
-        imagen_boxes = Image.fromarray(
-            imagen_boxes[:, :, ::-1]
-        )
-
-        return etiqueta, confianza, imagen_boxes
+        return etiqueta, confianza, detecciones
 
     except Exception as e:
         print(f"Error prediciendo la imagen {ruta_imagen.name}: {e}")
-        return "Error de predicción", None, None
+        return "Error de predicción", None, []
 
 
 # --------------------------------------------------------------------------
@@ -96,6 +107,12 @@ class Revisor(tk.Tk):
 
         self.carpeta = carpeta
         self.csv_path = csv_path
+        self.csv_cajas_path = csv_path.with_name(
+            f"{csv_path.stem}_cajas.csv"
+        )
+        self.csv_cajas_eliminadas_path = csv_path.with_name(
+            f"{csv_path.stem}_cajas_eliminadas.csv"
+        )
         self.imagenes = sorted(
             p for p in carpeta.rglob("*") if p.suffix.lower() in EXTENSIONES
         )
@@ -105,16 +122,25 @@ class Revisor(tk.Tk):
             return
 
         self.modelo = cargar_modelo()
-        self.cache_pred = {}   # ruta relativa -> (etiqueta, confianza)
+        self.cache_pred = {}   # ruta relativa -> (etiqueta, confianza, detecciones)
         self.resultados = {}   # ruta relativa -> dict con COLUMNAS
+        self.cajas = {}        # ruta relativa -> cajas manuales
+        self.cajas_eliminadas = {}  # ruta relativa -> índices de detecciones
+        self._dibujando_caja = False
+        self._eliminando_caja = False
+        self._inicio_caja = None
+        self._rectangulo_temporal = None
+        self.tamano_original = None
         self._cargar_csv()
+        self._cargar_cajas()
+        self._cargar_cajas_eliminadas()
 
         self.indice = self._primera_pendiente()
         self._foto = None      # referencia para que Tkinter no la libere
         self.zoom = 1.0
         self.imagen_actual = None
         self._construir_ui()
-        self._mostrar()
+        self.after_idle(self._mostrar)
 
     # ---------------------------- persistencia ----------------------------
     def _rel(self, ruta: Path) -> str:
@@ -125,6 +151,59 @@ class Revisor(tk.Tk):
             with open(self.csv_path, newline="", encoding="utf-8") as f:
                 for fila in csv.DictReader(f):
                     self.resultados[fila["imagen"]] = fila
+
+    def _cargar_cajas(self):
+        if not self.csv_cajas_path.exists():
+            return
+        with open(self.csv_cajas_path, newline="", encoding="utf-8") as f:
+            for fila in csv.DictReader(f):
+                self.cajas.setdefault(fila["imagen"], []).append({
+                    "nombre": fila["nombre"],
+                    "x1": int(fila["x1"]),
+                    "y1": int(fila["y1"]),
+                    "x2": int(fila["x2"]),
+                    "y2": int(fila["y2"]),
+                })
+
+    def _guardar_cajas(self):
+        columnas = ["imagen", "nombre", "x1", "y1", "x2", "y2"]
+        with open(self.csv_cajas_path, "w", newline="", encoding="utf-8") as f:
+            escritor = csv.DictWriter(f, fieldnames=columnas)
+            escritor.writeheader()
+            for ruta in self.imagenes:
+                rel = self._rel(ruta)
+                for caja in self.cajas.get(rel, []):
+                    escritor.writerow({"imagen": rel, **caja})
+
+    def _cargar_cajas_eliminadas(self):
+        if not self.csv_cajas_eliminadas_path.exists():
+            return
+        with open(self.csv_cajas_eliminadas_path, newline="", encoding="utf-8") as f:
+            for fila in csv.DictReader(f):
+                self.cajas_eliminadas.setdefault(fila["imagen"], set()).add(
+                    fila["caja_id"]
+                )
+
+    def _guardar_cajas_eliminadas(self):
+        with open(
+            self.csv_cajas_eliminadas_path, "w", newline="", encoding="utf-8"
+        ) as f:
+            escritor = csv.DictWriter(f, fieldnames=["imagen", "caja_id"])
+            escritor.writeheader()
+            for ruta in self.imagenes:
+                rel = self._rel(ruta)
+                for indice in sorted(self.cajas_eliminadas.get(rel, set())):
+                    escritor.writerow({"imagen": rel, "caja_id": indice})
+
+    @staticmethod
+    def _id_caja_modelo(deteccion):
+        return json.dumps([
+            deteccion["nombre"],
+            deteccion["x1"],
+            deteccion["y1"],
+            deteccion["x2"],
+            deteccion["y2"],
+        ], ensure_ascii=False)
 
     def _guardar_csv(self):
         with open(self.csv_path, "w", newline="", encoding="utf-8") as f:
@@ -152,11 +231,40 @@ class Revisor(tk.Tk):
         marco_img.grid(row=0, column=0, sticky="nsew")
         marco_img.rowconfigure(0, weight=1)
         marco_img.columnconfigure(0, weight=1)
-        self.lbl_imagen = ttk.Label(marco_img, anchor="center")
-        self.lbl_imagen.grid(row=0, column=0, sticky="nsew")
+        self.canvas_imagen = tk.Canvas(
+            marco_img,
+            background=self.cget("background"),
+            highlightthickness=0,
+            xscrollincrement=30,
+            yscrollincrement=30,
+        )
+        self.canvas_imagen.grid(row=0, column=0, sticky="nsew")
+        barra_vertical = ttk.Scrollbar(
+            marco_img, orient="vertical", command=self.canvas_imagen.yview
+        )
+        barra_vertical.grid(row=0, column=1, sticky="ns")
+        barra_horizontal = ttk.Scrollbar(
+            marco_img, orient="horizontal", command=self.canvas_imagen.xview
+        )
+        barra_horizontal.grid(row=1, column=0, sticky="ew")
+        self.canvas_imagen.configure(
+            xscrollcommand=barra_horizontal.set,
+            yscrollcommand=barra_vertical.set,
+        )
+        self._alto_max_canvas = None
+        self._imagen_canvas = None
+        self.canvas_imagen.bind("<Configure>", self._registrar_alto_maximo_canvas)
+        self.canvas_imagen.bind("<ButtonPress-1>", self._iniciar_caja)
+        self.canvas_imagen.bind("<B1-Motion>", self._actualizar_caja_temporal)
+        self.canvas_imagen.bind("<ButtonRelease-1>", self._finalizar_caja)
+        self.canvas_imagen.bind("<MouseWheel>", self._desplazar_vertical)
+        self.canvas_imagen.bind(
+            "<Shift-MouseWheel>", self._desplazar_horizontal
+        )
+
         # Controles de zoom
         marco_zoom = ttk.Frame(marco_img)
-        marco_zoom.grid(row=1, column=0, pady=10)
+        marco_zoom.grid(row=2, column=0, columnspan=2)
 
         ttk.Button(
             marco_zoom,
@@ -176,8 +284,22 @@ class Revisor(tk.Tk):
             command=self.restablecer_zoom
         ).pack(side="left", padx=5)
 
+        self.btn_caja = ttk.Button(
+            marco_zoom,
+            text="Nueva caja",
+            command=self._alternar_dibujo_caja
+        )
+        self.btn_caja.pack(side="left", padx=5)
+
+        self.btn_eliminar_caja = ttk.Button(
+            marco_zoom,
+            text="Eliminar caja",
+            command=self._alternar_eliminar_caja
+        )
+        self.btn_eliminar_caja.pack(side="left", padx=5)
+
         self.lbl_nombre = ttk.Label(marco_img, anchor="center")
-        self.lbl_nombre.grid(row=2, column=0, pady=(8, 0))
+        self.lbl_nombre.grid(row=3, column=0, columnspan=2, pady=(8, 0))
 
         # Derecha: clasificación y controles
         marco = ttk.Frame(self, padding=20)
@@ -259,7 +381,7 @@ class Revisor(tk.Tk):
             accion()
 # ------------------------------ zoom ---------------------------------
     def ampliar(self):
-        self.zoom = min(self.zoom * 1.25, 5.0)
+        self.zoom = min(self.zoom * 1.25, 10.0)
         self._actualizar_zoom()
 
 
@@ -278,22 +400,258 @@ class Revisor(tk.Tk):
         if self.imagen_actual is None:
             return
 
-        ancho = int(self.imagen_actual.width * self.zoom)
-        alto = int(self.imagen_actual.height * self.zoom)
+        img = self.imagen_actual.copy()
+        dibujo = ImageDraw.Draw(img)
+        rel = self._rel(self.imagenes[self.indice])
+        ancho_original, alto_original = self.tamano_original
+        escala_x = img.width / ancho_original
+        escala_y = img.height / alto_original
 
-        img = self.imagen_actual.resize(
+        rel = self._rel(self.imagenes[self.indice])
+        detecciones = self.cache_pred[rel][2]
+        eliminadas = self.cajas_eliminadas.get(rel, set())
+        for deteccion in detecciones:
+            if self._id_caja_modelo(deteccion) in eliminadas:
+                continue
+            coordenadas = (
+                round(deteccion["x1"] * escala_x),
+                round(deteccion["y1"] * escala_y),
+                round(deteccion["x2"] * escala_x),
+                round(deteccion["y2"] * escala_y),
+            )
+            dibujo.rectangle(coordenadas, outline="blue", width=2)
+            dibujo.text(
+                (coordenadas[0] + 2, max(0, coordenadas[1] - 14)),
+                f'{deteccion["nombre"]} {deteccion["confianza"]:.0%}',
+                fill="blue",
+                stroke_width=2,
+                stroke_fill="white",
+            )
+
+        for caja in self.cajas.get(rel, []):
+            coordenadas = (
+                round(caja["x1"] * escala_x),
+                round(caja["y1"] * escala_y),
+                round(caja["x2"] * escala_x),
+                round(caja["y2"] * escala_y),
+            )
+            dibujo.rectangle(coordenadas, outline="red", width=2)
+            dibujo.text(
+                (coordenadas[0] + 2, max(0, coordenadas[1] - 14)),
+                caja["nombre"],
+                fill="red",
+                stroke_width=2,
+                stroke_fill="white",
+            )
+
+        if self._rectangulo_temporal is not None:
+            dibujo.rectangle(self._rectangulo_temporal, outline="yellow", width=2)
+
+        ancho = max(1, int(img.width * self.zoom))
+        alto = max(1, int(img.height * self.zoom))
+
+        img = img.resize(
             (ancho, alto),
             Image.Resampling.LANCZOS
         )
 
-        self._foto = ImageTk.PhotoImage(img, master=self)
+        if self._alto_max_canvas is not None:
+            self.canvas_imagen.configure(
+                height=min(alto, self._alto_max_canvas)
+            )
 
-        self.lbl_imagen.configure(image=self._foto)
-        self.lbl_imagen.image = self._foto
+        self._foto = ImageTk.PhotoImage(img, master=self)
+        if self._imagen_canvas is None:
+            self._imagen_canvas = self.canvas_imagen.create_image(
+                0, 0, anchor="nw", image=self._foto
+            )
+        else:
+            self.canvas_imagen.itemconfigure(
+                self._imagen_canvas, image=self._foto
+            )
+        self.canvas_imagen.configure(scrollregion=(0, 0, ancho, alto))
+
+    def _registrar_alto_maximo_canvas(self, evento):
+        if self._alto_max_canvas is not None or evento.height <= 100:
+            return
+        self._alto_max_canvas = evento.height
+        self.after_idle(self._fijar_alto_canvas)
+
+    def _fijar_alto_canvas(self):
+        self.canvas_imagen.master.rowconfigure(0, weight=0)
+        self._actualizar_zoom()
+
+    def _alternar_dibujo_caja(self):
+        self._dibujando_caja = not self._dibujando_caja
+        if self._dibujando_caja:
+            self._eliminando_caja = False
+            self.btn_eliminar_caja.configure(text="Eliminar caja")
+        self._actualizar_estado_cajas()
+        self._inicio_caja = None
+        self._rectangulo_temporal = None
+        self._actualizar_zoom()
+
+    def _alternar_eliminar_caja(self):
+        self._eliminando_caja = not self._eliminando_caja
+        if self._eliminando_caja:
+            self._dibujando_caja = False
+            self.btn_caja.configure(text="Nueva caja")
+        self._actualizar_estado_cajas()
+        self._inicio_caja = None
+        self._rectangulo_temporal = None
+        self._actualizar_zoom()
+
+    def _actualizar_estado_cajas(self):
+        self.btn_caja.configure(
+            text="Cancelar dibujo" if self._dibujando_caja else "Nueva caja"
+        )
+        self.btn_eliminar_caja.configure(
+            text="Cancelar eliminación"
+            if self._eliminando_caja else "Eliminar caja"
+        )
+        self.lbl_estado.configure(
+            text="Arrastra sobre la imagen para dibujar la caja."
+            if self._dibujando_caja else
+            "Haz clic en una caja azul del modelo para eliminarla."
+            if self._eliminando_caja else ""
+        )
+
+    def _coordenada_imagen(self, evento):
+        x = self.canvas_imagen.canvasx(evento.x) / self.zoom
+        y = self.canvas_imagen.canvasy(evento.y) / self.zoom
+        return (
+            min(max(x, 0), self.imagen_actual.width),
+            min(max(y, 0), self.imagen_actual.height),
+        )
+
+    def _desplazar_vertical(self, evento):
+        self.canvas_imagen.yview_scroll(int(-evento.delta / 120), "units")
+
+    def _desplazar_horizontal(self, evento):
+        self.canvas_imagen.xview_scroll(int(-evento.delta / 120), "units")
+
+    def _iniciar_caja(self, evento):
+        if self._eliminando_caja:
+            self._eliminar_caja_en(evento)
+            return
+        if not self._dibujando_caja or self.imagen_actual is None:
+            return
+        self._inicio_caja = self._coordenada_imagen(evento)
+        self._rectangulo_temporal = None
+
+    def _actualizar_caja_temporal(self, evento):
+        if self._inicio_caja is None:
+            return
+        x, y = self._coordenada_imagen(evento)
+        x_inicio, y_inicio = self._inicio_caja
+        self._rectangulo_temporal = (
+            round(x_inicio), round(y_inicio), round(x), round(y)
+        )
+        self._actualizar_zoom()
+
+    def _eliminar_caja_en(self, evento):
+        if self.imagen_actual is None:
+            return
+        x, y = self._coordenada_imagen(evento)
+        ancho_original, alto_original = self.tamano_original
+        x_original = x * ancho_original / self.imagen_actual.width
+        y_original = y * alto_original / self.imagen_actual.height
+        rel = self._rel(self.imagenes[self.indice])
+        detecciones = self.cache_pred[rel][2]
+        eliminadas = self.cajas_eliminadas.setdefault(rel, set())
+        candidatas = [
+            deteccion for deteccion in detecciones
+            if self._id_caja_modelo(deteccion) not in eliminadas
+            and deteccion["x1"] <= x_original <= deteccion["x2"]
+            and deteccion["y1"] <= y_original <= deteccion["y2"]
+        ]
+        if not candidatas:
+            self.lbl_estado.configure(
+                text="No hay una caja del modelo en ese punto."
+            )
+            return
+
+        caja = min(
+            candidatas,
+            key=lambda deteccion: (
+                deteccion["x2"] - deteccion["x1"]
+            ) * (deteccion["y2"] - deteccion["y1"]),
+        )
+        caja_id = self._id_caja_modelo(caja)
+        eliminadas.add(caja_id)
+        try:
+            self._guardar_cajas_eliminadas()
+        except OSError as error:
+            eliminadas.remove(caja_id)
+            messagebox.showerror(
+                "Error al guardar",
+                f"No se pudieron guardar las cajas eliminadas en "
+                f"{self.csv_cajas_eliminadas_path}:\n{error}",
+                parent=self,
+            )
+            return
+        self.lbl_estado.configure(text=f"Caja eliminada: {caja['nombre']}")
+        self._actualizar_zoom()
+
+    def _finalizar_caja(self, evento):
+        if self._inicio_caja is None:
+            return
+        x, y = self._coordenada_imagen(evento)
+        x_inicio, y_inicio = self._inicio_caja
+        self._inicio_caja = None
+        self._rectangulo_temporal = None
+        x1, x2 = sorted((x_inicio, x))
+        y1, y2 = sorted((y_inicio, y))
+        if x2 - x1 < 2 or y2 - y1 < 2:
+            self._actualizar_zoom()
+            return
+
+        nombre = simpledialog.askstring(
+            "Nombre de la caja",
+            "Indica el nombre o clase de la caja:",
+            parent=self,
+        )
+        if nombre is None:
+            self._actualizar_zoom()
+            return
+        nombre = nombre.strip()
+        if not nombre:
+            messagebox.showwarning(
+                "Nombre vacío", "Escribe un nombre para la caja.", parent=self
+            )
+            self._actualizar_zoom()
+            return
+
+        ancho_original, alto_original = self.tamano_original
+        caja = {
+            "nombre": nombre,
+            "x1": round(x1 * ancho_original / self.imagen_actual.width),
+            "y1": round(y1 * alto_original / self.imagen_actual.height),
+            "x2": round(x2 * ancho_original / self.imagen_actual.width),
+            "y2": round(y2 * alto_original / self.imagen_actual.height),
+        }
+        rel = self._rel(self.imagenes[self.indice])
+        self.cajas.setdefault(rel, []).append(caja)
+        try:
+            self._guardar_cajas()
+        except OSError as error:
+            self.cajas[rel].pop()
+            messagebox.showerror(
+                "Error al guardar",
+                f"No se pudieron guardar las cajas en {self.csv_cajas_path}:\n{error}",
+                parent=self,
+            )
+        self._actualizar_zoom()
 
     # ------------------------------ lógica -------------------------------
     
     def _mostrar(self):
+        ancho_disponible = self.canvas_imagen.winfo_width()
+        alto_disponible = self._alto_max_canvas
+        if ancho_disponible <= 1 or alto_disponible is None:
+            self.after(50, self._mostrar)
+            return
+
         ruta = self.imagenes[self.indice]
         rel = self._rel(ruta)
 
@@ -301,28 +659,35 @@ class Revisor(tk.Tk):
         if rel not in self.cache_pred:
             self.cache_pred[rel] = predecir(self.modelo, ruta)
 
-        etiqueta, conf, imagen_boxes = self.cache_pred[rel]
+        etiqueta, conf, detecciones = self.cache_pred[rel]
 
         # 2. Mostrar imagen con bounding boxes
         try:
-            if imagen_boxes is not None:
-                img = imagen_boxes.copy()
-            else:
-                img = Image.open(ruta).convert("RGB")
-
-            img.thumbnail((MAX_ANCHO, MAX_ALTO))
+            with Image.open(ruta) as original:
+                self.tamano_original = original.size
+            with Image.open(ruta) as original:
+                img = original.convert("RGB")
+            img.thumbnail(
+                (ancho_disponible, alto_disponible),
+                Image.Resampling.LANCZOS,
+            )
             self.imagen_actual = img
             self.zoom = 1.0
+            self._inicio_caja = None
+            self._rectangulo_temporal = None
             self._actualizar_zoom()
-            self._foto = ImageTk.PhotoImage(img, master=self)
-            self.lbl_imagen.configure(image=self._foto, text="")
-            self.lbl_imagen.image = self._foto
+            self.canvas_imagen.xview_moveto(0)
+            self.canvas_imagen.yview_moveto(0)
 
         except Exception as e:
             self._foto = None
-            self.lbl_imagen.configure(
-                image="",
-                text=f"No se pudo abrir la imagen:\n{e}"
+            self.canvas_imagen.delete("all")
+            self._imagen_canvas = None
+            self.canvas_imagen.configure(scrollregion=(0, 0, 0, 0))
+            messagebox.showerror(
+                "Error al abrir la imagen",
+                f"No se pudo abrir la imagen:\n{e}",
+                parent=self,
             )
 
         # 3. Actualizar información de clasificación
