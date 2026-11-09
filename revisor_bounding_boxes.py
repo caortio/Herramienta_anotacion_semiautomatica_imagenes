@@ -11,7 +11,18 @@ EXTENSIONES = {".bmp"}
 
 LOGOS = ["logo-ur.png", "logo-seris.png"]
 ALTO_LOGO = 48  
-COLUMNAS = ["imagen", "prediccion", "correcta", "clasificacion_final"]
+COLUMNAS = [
+    "imagen",
+    "caja_id",
+    "grano_predicho",
+    "confianza_grano",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "grano_corregido",
+    "revision_completada",
+]
 
 
 # --------------------------------------------------------------------------
@@ -106,6 +117,7 @@ class Revisor(tk.Tk):
         self.modelo = cargar_modelo()
         self.cache_pred = {}   # ruta relativa -> (etiqueta, confianza, detecciones)
         self.resultados = {}   # ruta relativa -> dict con COLUMNAS
+        self.detecciones_pred_csv = {}  # predicciones originales por imagen
         self.cajas = {}        # ruta relativa -> cajas manuales
         self.cajas_eliminadas = {}  # ruta relativa -> índices de detecciones
         self.cajas_modificadas = {}  # ruta relativa -> cambios por id de detección
@@ -138,7 +150,46 @@ class Revisor(tk.Tk):
         if self.csv_path.exists():
             with open(self.csv_path, newline="", encoding="utf-8") as f:
                 for fila in csv.DictReader(f):
-                    self.resultados[fila["imagen"]] = fila
+                    rel = fila["imagen"]
+                    revision_completada = fila.get("revision_completada")
+                    if revision_completada is not None:
+                        if revision_completada.lower() == "true":
+                            self.resultados[rel] = {
+                                "imagen": rel,
+                                "correcta": "True",
+                                "clasificacion_final": "",
+                            }
+                    elif fila.get("correcta"):
+                        self.resultados[rel] = {
+                            "imagen": rel,
+                            "correcta": fila["correcta"],
+                            "clasificacion_final": fila.get(
+                                "clasificacion_final", ""
+                            ),
+                        }
+                    nombre_predicho = (
+                        fila.get("grano_predicho") or fila.get("grano")
+                    )
+                    if fila.get("prediccion") or revision_completada is not None:
+                        self.detecciones_pred_csv.setdefault(rel, [])
+                    if nombre_predicho:
+                        caja = {
+                            "nombre": nombre_predicho,
+                            "confianza": fila.get("confianza_grano", ""),
+                            "x1": int(fila["x1"]),
+                            "y1": int(fila["y1"]),
+                            "x2": int(fila["x2"]),
+                            "y2": int(fila["y2"]),
+                        }
+                        caja["caja_id"] = fila.get("caja_id") or (
+                            self._id_caja_modelo(caja)
+                        )
+                        self.detecciones_pred_csv.setdefault(rel, []).append({
+                            **caja,
+                            "nombre_corregido": (
+                                fila.get("grano_corregido") or ""
+                            ),
+                        })
 
     def _cargar_cajas(self):
         if not self.csv_cajas_path.exists():
@@ -229,9 +280,49 @@ class Revisor(tk.Tk):
             w = csv.DictWriter(f, fieldnames=COLUMNAS)
             w.writeheader()
             for ruta in self.imagenes:  # mantiene el orden del dataset
-                fila = self.resultados.get(self._rel(ruta))
-                if fila:
-                    w.writerow(fila)
+                rel = self._rel(ruta)
+                if rel in self.cache_pred:
+                    predicciones = self.detecciones_pred_csv.get(rel, [])
+                elif rel in self.detecciones_pred_csv:
+                    predicciones = self.detecciones_pred_csv[rel]
+                elif rel in self.resultados:
+                    predicciones = []
+                else:
+                    continue
+
+                revision_completada = str(rel in self.resultados)
+                if not predicciones:
+                    w.writerow({
+                        "imagen": rel,
+                        "revision_completada": revision_completada,
+                    })
+                    continue
+                for deteccion in predicciones:
+                    caja_id = deteccion.get("caja_id") or self._id_caja_modelo(
+                        deteccion
+                    )
+                    modificacion = self.cajas_modificadas.get(rel, {}).get(
+                        caja_id, {}
+                    )
+                    nombre_corregido = (
+                        modificacion.get("nombre")
+                        or deteccion.get("nombre_corregido")
+                        or ""
+                    )
+                    if nombre_corregido == deteccion["nombre"]:
+                        nombre_corregido = ""
+                    w.writerow({
+                        "imagen": rel,
+                        "caja_id": caja_id,
+                        "grano_predicho": deteccion["nombre"],
+                        "confianza_grano": deteccion["confianza"],
+                        **{
+                            clave: deteccion[clave]
+                            for clave in ("x1", "y1", "x2", "y2")
+                        },
+                        "grano_corregido": nombre_corregido,
+                        "revision_completada": revision_completada,
+                    })
 
     def _primera_pendiente(self) -> int:
         for i, ruta in enumerate(self.imagenes):
@@ -1051,10 +1142,28 @@ class Revisor(tk.Tk):
         rel = self._rel(ruta)
 
         # 1. Obtener predicción (con caché)
-        if rel not in self.cache_pred:
+        prediccion_nueva = rel not in self.cache_pred
+        if prediccion_nueva:
             self.cache_pred[rel] = predecir(self.modelo, ruta)
 
         etiqueta, conf, detecciones = self.cache_pred[rel]
+        if prediccion_nueva:
+            self.detecciones_pred_csv[rel] = []
+            for deteccion in detecciones:
+                prediccion_original = dict(deteccion)
+                prediccion_original["caja_id"] = self._id_caja_modelo(
+                    prediccion_original
+                )
+                self.detecciones_pred_csv[rel].append(prediccion_original)
+            try:
+                self._guardar_csv()
+            except OSError as error:
+                messagebox.showerror(
+                    "Error al guardar predicciones",
+                    f"No se pudieron guardar las predicciones en "
+                    f"{self.csv_path}:\n{error}",
+                    parent=self,
+                )
 
         # 2. Mostrar imagen con bounding boxes
         try:
