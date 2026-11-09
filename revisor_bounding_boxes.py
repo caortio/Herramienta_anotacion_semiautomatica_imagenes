@@ -1,23 +1,3 @@
-"""
-Herramienta de apoyo a la revisión de clasificación de imágenes.
-
-Uso:
-    pip install pillow
-    python revisor_clasificacion.py carpeta_imagenes [resultados.csv]
-
-- Izquierda: imagen. Derecha: clasificación del modelo.
-- "Correcta" / "Incorrecta". Si es incorrecta se habilita un campo de texto
-  para escribir la clase adecuada (Enter para confirmar).
-- Los resultados se guardan en CSV tras cada decisión y, al reabrir la
-  herramienta, se continúa por la primera imagen sin revisar.
-
-Controles de cajas: "Nueva caja" y arrastrar para añadir; "Eliminar caja" y
-hacer clic en una caja azul del modelo para quitarla.
-
-Atajos: C = correcta, I = incorrecta, Enter = confirmar corrección,
-        flecha izquierda = imagen anterior, flecha derecha = siguiente.
-"""
-
 import csv
 import json
 import sys
@@ -307,11 +287,11 @@ class Revisor(tk.Tk):
             self._logos.append(foto)
             ttk.Label(marco_logos, image=foto).pack(side="left", padx=(10,0))
 
-        #ttk.Label(marco, text="Clasificación del modelo:", font=("TkDefaultFont", 11)).grid(row=1, column=0, sticky="w", pady=(25, 0))
-        #self.lbl_pred = ttk.Label(marco, font=("TkDefaultFont", 22, "bold"),  wraplength=380)
-        #self.lbl_pred.grid(row=2, column=0, sticky="w", pady=(5, 0))
-        #self.lbl_conf = ttk.Label(marco)
-        #self.lbl_conf.grid(row=3, column=0, sticky="w")
+        ttk.Label(marco, text="Clasificación del modelo:", font=("TkDefaultFont", 11)).grid(row=1, column=0, sticky="w", pady=(25, 0))
+        self.lbl_pred = ttk.Label(marco, font=("TkDefaultFont", 22, "bold"),  wraplength=380)
+        self.lbl_pred.grid(row=2, column=0, sticky="w", pady=(5, 0))
+        self.lbl_conf = ttk.Label(marco)
+        self.lbl_conf.grid(row=3, column=0, sticky="w")
 
         botones = ttk.Frame(marco)
         botones.grid(row=4, column=0, sticky="ew", pady=30)
@@ -327,7 +307,7 @@ class Revisor(tk.Tk):
                                font=("TkDefaultFont", 12), state="disabled")
         self.entry.grid(row=6, column=0, sticky="ew", pady=(5, 5))
         self.btn_confirmar = ttk.Button(marco, text="Confirmar corrección (Enter)",
-                                        command=self.confirmar_correccion, state="disabled")
+                                            command=self.confirmar_correccion, state="disabled")
         self.btn_confirmar.grid(row=7, column=0, sticky="ew")
 
         nav = ttk.Frame(marco)
@@ -361,9 +341,13 @@ class Revisor(tk.Tk):
 
         # Atajos (se ignoran mientras se escribe en el campo de texto)
         self.bind("<Key-c>", lambda e: self._atajo(self.marcar_correcta))
+        self.bind("<Key-C>", lambda e: self._atajo(self.marcar_correcta))
         self.bind("<Key-i>", lambda e: self._atajo(self.marcar_incorrecta))
+        self.bind("<Key-I>", lambda e: self._atajo(self.marcar_incorrecta))
         self.bind("<Key-n>", lambda e: self._atajo(self._alternar_dibujo_caja))
+        self.bind("<Key-N>", lambda e: self._atajo(self._alternar_dibujo_caja))
         self.bind("<Key-e>", lambda e: self._atajo(self._alternar_eliminar_caja))
+        self.bind("<Key-E>", lambda e: self._atajo(self._alternar_eliminar_caja))
         self.bind("<Left>", lambda e: self._atajo(self.anterior))
         self.bind("<Right>", lambda e: self._atajo(self.siguiente))
         self.entry.bind("<Return>", lambda e: self.confirmar_correccion())
@@ -477,10 +461,11 @@ class Revisor(tk.Tk):
         self.canvas_imagen.configure(scrollregion=(0, 0, ancho, alto))
 
     def _registrar_alto_maximo_canvas(self, evento):
-        if self._alto_max_canvas is not None or evento.height <= 100:
+        if evento.height <= 10:
             return
-        self._alto_max_canvas = evento.height
-        self.after_idle(self._fijar_alto_canvas)
+        if self._alto_max_canvas is None:
+            self._alto_max_canvas = evento.height
+            self.after_idle(self._fijar_alto_canvas)
 
     def _fijar_alto_canvas(self):
         self.canvas_imagen.master.rowconfigure(0, weight=0)
@@ -490,7 +475,7 @@ class Revisor(tk.Tk):
         self._dibujando_caja = not self._dibujando_caja
         if self._dibujando_caja:
             self._eliminando_caja = False
-            self.btn_eliminar_caja.configure(text="Eliminar caja")
+            self.btn_eliminar_caja.configure(text="Eliminar caja (E)")
         self._actualizar_estado_cajas()
         self._inicio_caja = None
         self._rectangulo_temporal = None
@@ -500,7 +485,7 @@ class Revisor(tk.Tk):
         self._eliminando_caja = not self._eliminando_caja
         if self._eliminando_caja:
             self._dibujando_caja = False
-            self.btn_caja.configure(text="Nueva caja")
+            self.btn_caja.configure(text="Nueva caja (N)")
         self._actualizar_estado_cajas()
         self._inicio_caja = None
         self._rectangulo_temporal = None
@@ -508,11 +493,11 @@ class Revisor(tk.Tk):
 
     def _actualizar_estado_cajas(self):
         self.btn_caja.configure(
-            text="Cancelar dibujo" if self._dibujando_caja else "Nueva caja"
+            text="Cancelar dibujo" if self._dibujando_caja else "Nueva caja (N)"
         )
         self.btn_eliminar_caja.configure(
             text="Cancelar eliminación"
-            if self._eliminando_caja else "Eliminar caja"
+            if self._eliminando_caja else "Eliminar caja (E)"
         )
         self.lbl_estado.configure(
             text="Arrastra sobre la imagen para dibujar la caja."
@@ -586,6 +571,10 @@ class Revisor(tk.Tk):
         eliminadas.add(caja_id)
         try:
             self._guardar_cajas_eliminadas()
+            # Marcar automáticamente como incorrecta sin pedir texto
+            etiqueta, _, _ = self.cache_pred[rel]
+            self._registrar(False, etiqueta)
+            self._bloquear_correccion()
         except OSError as error:
             eliminadas.remove(caja_id)
             messagebox.showerror(
@@ -639,6 +628,10 @@ class Revisor(tk.Tk):
         self.cajas.setdefault(rel, []).append(caja)
         try:
             self._guardar_cajas()
+            # Marcar predicción como incorrecta automáticamente
+            etiqueta, _, _ = self.cache_pred[rel]
+            self._registrar(False, etiqueta)
+            self._bloquear_correccion()
         except OSError as error:
             self.cajas[rel].pop()
             messagebox.showerror(
@@ -651,9 +644,19 @@ class Revisor(tk.Tk):
     # ------------------------------ lógica -------------------------------
     
     def _mostrar(self):
+        # Actualizar contador y nombre de imagen de inmediato para que nunca fallen
+        if self.imagenes:
+            ruta = self.imagenes[self.indice]
+            rel = self._rel(ruta)
+            self.lbl_nombre.configure(text=rel)
+            self.lbl_progreso.configure(
+                text=f"Imagen {self.indice + 1} de {len(self.imagenes)}"
+            )
+
         ancho_disponible = self.canvas_imagen.winfo_width()
-        alto_disponible = self._alto_max_canvas
-        if ancho_disponible <= 1 or alto_disponible is None:
+        alto_disponible = self._alto_max_canvas if self._alto_max_canvas is not None else (self.canvas_imagen.winfo_height() if self.canvas_imagen.winfo_height() > 1 else 500)
+        
+        if ancho_disponible <= 1:
             self.after(50, self._mostrar)
             return
 
@@ -696,15 +699,9 @@ class Revisor(tk.Tk):
             )
 
         # 3. Actualizar información de clasificación
-        self.lbl_nombre.configure(text=rel)
         self.lbl_pred.configure(text=etiqueta)
-
         self.lbl_conf.configure(
             text="" if conf is None else f"Confianza: {conf:.1%}"
-        )
-
-        self.lbl_progreso.configure(
-            text=f"Imagen {self.indice + 1} de {len(self.imagenes)}"
         )
 
 
