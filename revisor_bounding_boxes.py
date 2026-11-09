@@ -455,7 +455,7 @@ class Revisor(tk.Tk):
             coordenadas_editadas = self._previsualizacion_edicion
             if (
                 coordenadas_editadas is not None
-                and coordenadas_editadas["caja_id"] == caja_id
+                and coordenadas_editadas["caja"] is deteccion
             ):
                 coordenadas = coordenadas_editadas["coordenadas"]
             else:
@@ -464,7 +464,8 @@ class Revisor(tk.Tk):
                 )
             color = (
                 "orange"
-                if self._editando_caja and self._caja_seleccionada == caja_id
+                if self._editando_caja
+                and self._caja_seleccionada == ("modelo", caja_id)
                 else "blue"
             )
             if self._id_caja_modelo(deteccion) in eliminadas:
@@ -483,35 +484,44 @@ class Revisor(tk.Tk):
                 stroke_width=2,
                 stroke_fill="white",
             )
-            if self._editando_caja and self._caja_seleccionada == caja_id:
-                radio = 5 / self.zoom
-                x1, y1, x2, y2 = coordenadas
-                for x, y in (
-                    (x1, y1), ((x1 + x2) / 2, y1), (x2, y1),
-                    (x1, (y1 + y2) / 2), (x2, (y1 + y2) / 2),
-                    (x1, y2), ((x1 + x2) / 2, y2), (x2, y2),
-                ):
-                    dibujo.ellipse(
-                        (x - radio, y - radio, x + radio, y + radio),
-                        fill=color,
-                        outline="white",
-                    )
+            if self._editando_caja and self._caja_seleccionada == (
+                "modelo", caja_id
+            ):
+                self._dibujar_manejadores(dibujo, coordenadas, color)
 
         for caja in self.cajas.get(rel, []):
-            coordenadas = (
-                round(caja["x1"] * escala_x),
-                round(caja["y1"] * escala_y),
-                round(caja["x2"] * escala_x),
-                round(caja["y2"] * escala_y),
+            coordenadas_originales = tuple(
+                caja[clave] for clave in ("x1", "y1", "x2", "y2")
             )
-            dibujo.rectangle(coordenadas, outline="red", width=2)
+            if (
+                self._previsualizacion_edicion is not None
+                and self._previsualizacion_edicion["caja"] is caja
+            ):
+                coordenadas_originales = self._previsualizacion_edicion[
+                    "coordenadas"
+                ]
+            coordenadas = tuple(
+                round(valor * escala)
+                for valor, escala in zip(
+                    coordenadas_originales,
+                    (escala_x, escala_y, escala_x, escala_y),
+                )
+            )
+            seleccionado = (
+                self._editando_caja
+                and self._caja_seleccionada == ("manual", id(caja))
+            )
+            color = "orange" if seleccionado else "red"
+            dibujo.rectangle(coordenadas, outline=color, width=2)
             dibujo.text(
                 (coordenadas[0] + 2, max(0, coordenadas[1] - 14)),
                 caja["nombre"],
-                fill="red",
+                fill=color,
                 stroke_width=2,
                 stroke_fill="white",
             )
+            if seleccionado:
+                self._dibujar_manejadores(dibujo, coordenadas, color)
 
         if self._rectangulo_temporal is not None:
             dibujo.rectangle(self._rectangulo_temporal, outline="yellow", width=2)
@@ -539,6 +549,20 @@ class Revisor(tk.Tk):
                 self._imagen_canvas, image=self._foto
             )
         self.canvas_imagen.configure(scrollregion=(0, 0, ancho, alto))
+
+    def _dibujar_manejadores(self, dibujo, coordenadas, color):
+        radio = 5 / self.zoom
+        x1, y1, x2, y2 = coordenadas
+        for x, y in (
+            (x1, y1), ((x1 + x2) / 2, y1), (x2, y1),
+            (x1, (y1 + y2) / 2), (x2, (y1 + y2) / 2),
+            (x1, y2), ((x1 + x2) / 2, y2), (x2, y2),
+        ):
+            dibujo.ellipse(
+                (x - radio, y - radio, x + radio, y + radio),
+                fill=color,
+                outline="white",
+            )
 
     def _registrar_alto_maximo_canvas(self, evento):
         if evento.height <= 10:
@@ -605,9 +629,9 @@ class Revisor(tk.Tk):
         self.lbl_estado.configure(
             text="Arrastra sobre la imagen para dibujar la caja."
             if self._dibujando_caja else
-            "Haz clic en una caja azul del modelo para eliminarla."
+            "Haz clic en una caja del modelo o manual para eliminarla."
             if self._eliminando_caja else
-            "Arrastra una caja azul para moverla o sus bordes para redimensionarla; "
+            "Arrastra una caja para moverla o sus bordes para redimensionarla; "
             "haz clic para cambiar su clase."
             if self._editando_caja else ""
         )
@@ -661,41 +685,71 @@ class Revisor(tk.Tk):
         rel = self._rel(self.imagenes[self.indice])
         detecciones = self.cache_pred[rel][2]
         eliminadas = self.cajas_eliminadas.setdefault(rel, set())
-        candidatas = [
-            deteccion for deteccion in detecciones
-            if self._id_caja_modelo(deteccion) not in eliminadas
-            and deteccion["x1"] <= x_original <= deteccion["x2"]
-            and deteccion["y1"] <= y_original <= deteccion["y2"]
-        ]
+        candidatas = []
+        for deteccion in detecciones:
+            if (
+                self._id_caja_modelo(deteccion) not in eliminadas
+                and deteccion["x1"] <= x_original <= deteccion["x2"]
+                and deteccion["y1"] <= y_original <= deteccion["y2"]
+            ):
+                area = (
+                    (deteccion["x2"] - deteccion["x1"])
+                    * (deteccion["y2"] - deteccion["y1"])
+                )
+                candidatas.append((area, 1, "modelo", deteccion))
+        cajas_manuales = self.cajas.get(rel, [])
+        for caja_manual in cajas_manuales:
+            if (
+                caja_manual["x1"] <= x_original <= caja_manual["x2"]
+                and caja_manual["y1"] <= y_original <= caja_manual["y2"]
+            ):
+                area = (
+                    (caja_manual["x2"] - caja_manual["x1"])
+                    * (caja_manual["y2"] - caja_manual["y1"])
+                )
+                candidatas.append((area, 0, "manual", caja_manual))
         if not candidatas:
             self.lbl_estado.configure(
-                text="No hay una caja del modelo en ese punto."
+                text="No hay ninguna caja en ese punto."
             )
             return
 
-        caja = min(
-            candidatas,
-            key=lambda deteccion: (
-                deteccion["x2"] - deteccion["x1"]
-            ) * (deteccion["y2"] - deteccion["y1"]),
-        )
-        caja_id = self._id_caja_modelo(caja)
-        eliminadas.add(caja_id)
+        _, _, tipo, caja = min(candidatas, key=lambda candidata: candidata[:2])
+        if tipo == "modelo":
+            caja_id = self._id_caja_modelo(caja)
+            eliminadas.add(caja_id)
+            ruta_guardado = self.csv_cajas_eliminadas_path
+            guardar = self._guardar_cajas_eliminadas
+            revertir = lambda: eliminadas.remove(caja_id)
+        else:
+            indice_caja = cajas_manuales.index(caja)
+            caja_eliminada = cajas_manuales.pop(indice_caja)
+            ruta_guardado = self.csv_cajas_path
+            guardar = self._guardar_cajas
+
+            def revertir():
+                cajas_manuales.insert(indice_caja, caja_eliminada)
+
         try:
-            self._guardar_cajas_eliminadas()
-            # Marcar automáticamente como incorrecta sin pedir texto
+            guardar()
+        except OSError as error:
+            revertir()
+            messagebox.showerror(
+                "Error al guardar",
+                f"No se pudo guardar la eliminación en {ruta_guardado}:\n{error}",
+                parent=self,
+            )
+            return
+        try:
             etiqueta, _, _ = self.cache_pred[rel]
             self._registrar(False, etiqueta)
             self._bloquear_correccion()
         except OSError as error:
-            eliminadas.remove(caja_id)
             messagebox.showerror(
                 "Error al guardar",
-                f"No se pudieron guardar las cajas eliminadas en "
-                f"{self.csv_cajas_eliminadas_path}:\n{error}",
+                f"No se pudo guardar la clasificación en {self.csv_path}:\n{error}",
                 parent=self,
             )
-            return
         self.lbl_estado.configure(text=f"Caja eliminada: {caja['nombre']}")
         self._actualizar_zoom()
 
@@ -755,7 +809,7 @@ class Revisor(tk.Tk):
             )
         self._actualizar_zoom()
 
-    def _seleccionar_caja_modelo(self, x, y):
+    def _seleccionar_caja(self, x, y):
         ancho_original, alto_original = self.tamano_original
         escala_x = self.imagen_actual.width / ancho_original
         escala_y = self.imagen_actual.height / alto_original
@@ -770,13 +824,19 @@ class Revisor(tk.Tk):
         )
         candidatas_manejador = []
         candidatas_caja = []
-        for deteccion in detecciones:
-            if self._id_caja_modelo(deteccion) in eliminadas:
-                continue
-            x1 = deteccion["x1"] * escala_x
-            y1 = deteccion["y1"] * escala_y
-            x2 = deteccion["x2"] * escala_x
-            y2 = deteccion["y2"] * escala_y
+        cajas = [
+            ("modelo", deteccion)
+            for deteccion in detecciones
+            if self._id_caja_modelo(deteccion) not in eliminadas
+        ] + [
+            ("manual", caja)
+            for caja in self.cajas.get(rel, [])
+        ]
+        for tipo, caja in cajas:
+            x1 = caja["x1"] * escala_x
+            y1 = caja["y1"] * escala_y
+            x2 = caja["x2"] * escala_x
+            y2 = caja["y2"] * escala_y
             area = (x2 - x1) * (y2 - y1)
             for manejador, proporcion_x, proporcion_y in manejadores:
                 hx = x1 + (x2 - x1) * proporcion_x
@@ -784,21 +844,27 @@ class Revisor(tk.Tk):
                 distancia = (hx - x) ** 2 + (hy - y) ** 2
                 if distancia <= radio ** 2:
                     candidatas_manejador.append(
-                        (distancia, area, deteccion, manejador)
+                        (distancia, area, tipo, caja, manejador)
                     )
             if x1 <= x <= x2 and y1 <= y <= y2:
-                candidatas_caja.append((area, deteccion))
+                candidatas_caja.append((area, tipo, caja))
 
         if candidatas_manejador:
-            _, _, deteccion, manejador = min(
+            _, _, tipo, caja, manejador = min(
                 candidatas_manejador,
-                key=lambda candidata: (candidata[0], candidata[1]),
+                key=lambda candidata: (
+                    candidata[0], candidata[1],
+                    candidata[2] != "manual",
+                ),
             )
-            return deteccion, manejador
+            return tipo, caja, manejador
         if candidatas_caja:
-            _, deteccion = min(candidatas_caja, key=lambda candidata: candidata[0])
-            return deteccion, "mover"
-        return None, None
+            _, tipo, caja = min(
+                candidatas_caja,
+                key=lambda candidata: (candidata[0], candidata[1] != "manual"),
+            )
+            return tipo, caja, "mover"
+        return None, None, None
 
     def _iniciar_edicion_caja(self, evento):
         if self.imagen_actual is None:
@@ -807,21 +873,25 @@ class Revisor(tk.Tk):
         ancho_original, alto_original = self.tamano_original
         x_original = x * ancho_original / self.imagen_actual.width
         y_original = y * alto_original / self.imagen_actual.height
-        deteccion, manejador = self._seleccionar_caja_modelo(x, y)
-        if deteccion is None:
+        tipo, caja, manejador = self._seleccionar_caja(x, y)
+        if caja is None:
             self._caja_seleccionada = None
-            self.lbl_estado.configure(text="No hay una caja del modelo en ese punto.")
+            self.lbl_estado.configure(text="No hay ninguna caja en ese punto.")
             self._actualizar_zoom()
             return
 
-        self._caja_seleccionada = self._id_caja_modelo(deteccion)
+        identificador = (
+            self._id_caja_modelo(caja) if tipo == "modelo" else id(caja)
+        )
+        self._caja_seleccionada = (tipo, identificador)
         self._inicio_edicion_caja = {
-            "deteccion": deteccion,
+            "tipo": tipo,
+            "caja": caja,
             "manejador": manejador,
             "x": x_original,
             "y": y_original,
             "coordenadas": tuple(
-                deteccion[clave] for clave in ("x1", "y1", "x2", "y2")
+                caja[clave] for clave in ("x1", "y1", "x2", "y2")
             ),
         }
         self._previsualizacion_edicion = None
@@ -861,7 +931,7 @@ class Revisor(tk.Tk):
             nuevas = tuple(round(valor) for valor in (x1, y1, x2, y2))
 
         self._previsualizacion_edicion = {
-            "caja_id": self._caja_seleccionada,
+            "caja": inicio["caja"],
             "coordenadas": nuevas,
         }
         self._actualizar_zoom()
@@ -882,14 +952,13 @@ class Revisor(tk.Tk):
         self._inicio_edicion_caja = None
         previsualizacion = self._previsualizacion_edicion
         self._previsualizacion_edicion = None
-        deteccion = inicio["deteccion"]
-        coordenadas_originales = inicio["coordenadas"]
+        caja = inicio["caja"]
         coordenadas_nuevas = (
             previsualizacion["coordenadas"]
             if previsualizacion is not None
-            else coordenadas_originales
+            else inicio["coordenadas"]
         )
-        nombre_original = deteccion["nombre"]
+        nombre_original = caja["nombre"]
         nombre = simpledialog.askstring(
             "Modificar caja",
             "Indica el nombre o clase de la caja:",
@@ -907,32 +976,40 @@ class Revisor(tk.Tk):
             self._actualizar_zoom()
             return
 
-        caja_id = self._id_caja_modelo(deteccion)
         rel = self._rel(self.imagenes[self.indice])
-        anteriores = self.cajas_modificadas.get(rel, {}).get(caja_id)
+        tipo = inicio["tipo"]
+        caja_anterior = caja.copy()
+        caja_id = self._id_caja_modelo(caja) if tipo == "modelo" else None
+        modificaciones = self.cajas_modificadas.setdefault(rel, {})
+        modificacion_anterior = (
+            modificaciones.get(caja_id) if caja_id is not None else None
+        )
         for clave, valor in zip(("x1", "y1", "x2", "y2"), coordenadas_nuevas):
-            deteccion[clave] = valor
-        deteccion["nombre"] = nombre
-        self.cajas_modificadas.setdefault(rel, {})[caja_id] = {
-            "nombre": nombre,
-            **dict(zip(("x1", "y1", "x2", "y2"), coordenadas_nuevas)),
-        }
+            caja[clave] = valor
+        caja["nombre"] = nombre
+        if tipo == "modelo":
+            modificaciones[caja_id] = {
+                "nombre": nombre,
+                **dict(zip(("x1", "y1", "x2", "y2"), coordenadas_nuevas)),
+            }
+            guardar = self._guardar_cajas_modificadas
+            ruta_guardado = self.csv_cajas_modificadas_path
+        else:
+            guardar = self._guardar_cajas
+            ruta_guardado = self.csv_cajas_path
         try:
-            self._guardar_cajas_modificadas()
+            guardar()
         except OSError as error:
-            if anteriores is None:
-                self.cajas_modificadas[rel].pop(caja_id)
-            else:
-                self.cajas_modificadas[rel][caja_id] = anteriores
-            for clave, valor in zip(
-                ("x1", "y1", "x2", "y2"), coordenadas_originales
-            ):
-                deteccion[clave] = valor
-            deteccion["nombre"] = nombre_original
+            if tipo == "modelo":
+                if modificacion_anterior is None:
+                    modificaciones.pop(caja_id)
+                else:
+                    modificaciones[caja_id] = modificacion_anterior
+            caja.update(caja_anterior)
             messagebox.showerror(
                 "Error al guardar",
-                f"No se pudieron guardar las cajas modificadas en "
-                f"{self.csv_cajas_modificadas_path}:\n{error}",
+                f"No se pudo guardar la caja modificada en "
+                f"{ruta_guardado}:\n{error}",
                 parent=self,
             )
             self._actualizar_zoom()
