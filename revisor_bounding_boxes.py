@@ -3,7 +3,7 @@ import json
 import sys
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from ultralytics import YOLO
 from PIL import Image, ImageDraw, ImageTk
 
@@ -23,6 +23,19 @@ COLUMNAS = [
     "prediccionUsuario",
     "estado",
 ]
+ESPECIES_POLEN = (
+    "betula",
+    "cupressus",
+    "gramineas",
+    "olmo",
+    "pino",
+    "platanus",
+    "populus",
+    "quercus",
+    "urticacea",
+    "compuesto",
+    "otro",
+)
 
 
 # --------------------------------------------------------------------------
@@ -969,19 +982,8 @@ class Revisor(tk.Tk):
         if x2 - x1 < 2 or y2 - y1 < 2:
             self._actualizar_zoom()
             return
-        nombre = simpledialog.askstring(
-            "Nombre de la caja",
-            "Indica el nombre o clase de la caja:",
-            parent=self,
-        )
+        nombre = self._seleccionar_especie("Nueva caja")
         if nombre is None:
-            self._actualizar_zoom()
-            return
-        nombre = nombre.strip()
-        if not nombre:
-            messagebox.showwarning(
-                "Nombre vacío", "Escribe un nombre para la caja.", parent=self
-            )
             self._actualizar_zoom()
             return
 
@@ -1013,6 +1015,112 @@ class Revisor(tk.Tk):
                 parent=self,
             )
         self._actualizar_zoom()
+
+    def _especies_disponibles(self):
+        return list(ESPECIES_POLEN)
+
+    def _seleccionar_especie(self, titulo, inicial=None):
+        especies = self._especies_disponibles()
+        if not especies:
+            messagebox.showerror(
+                "Especies no disponibles",
+                "No se pudieron obtener las especies del modelo.",
+                parent=self,
+            )
+            return None
+
+        dialogo = tk.Toplevel(self)
+        dialogo.title(titulo)
+        dialogo.transient(self)
+        dialogo.resizable(False, False)
+        dialogo.grab_set()
+
+        marco = ttk.Frame(dialogo, padding=12)
+        marco.grid(row=0, column=0, sticky="nsew")
+        ttk.Label(
+            marco, text="Selecciona la especie de polen:"
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
+        opciones = self._especies_disponibles()
+        lista = tk.Listbox(
+            marco,
+            height=min(len(opciones), 12),
+            width=max(24, min(max(map(len, opciones)), 48)),
+            exportselection=False,
+            activestyle="dotbox",
+        )
+        barra = ttk.Scrollbar(marco, orient="vertical", command=lista.yview)
+        lista.configure(yscrollcommand=barra.set)
+        lista.grid(row=1, column=0, sticky="nsew")
+        barra.grid(row=1, column=1, sticky="ns")
+        for especie in opciones:
+            lista.insert(tk.END, especie)
+
+        etiqueta_otro = ttk.Label(marco, text="Especifica la especie:")
+        entrada_otro = ttk.Entry(marco, width=32)
+        etiqueta_otro.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        entrada_otro.grid(row=3, column=0, columnspan=2, sticky="ew")
+        etiqueta_otro.grid_remove()
+        entrada_otro.grid_remove()
+
+        if inicial in opciones[:-1]:
+            indice_inicial = opciones.index(inicial)
+            lista.selection_set(indice_inicial)
+            lista.see(indice_inicial)
+        elif inicial:
+            lista.selection_set(len(opciones) - 1)
+            entrada_otro.insert(0, inicial)
+
+        def actualizar_otro(_evento=None):
+            seleccion = lista.curselection()
+            if seleccion and opciones[seleccion[0]] == "otro":
+                etiqueta_otro.grid()
+                entrada_otro.grid()
+                entrada_otro.focus_set()
+            else:
+                etiqueta_otro.grid_remove()
+                entrada_otro.grid_remove()
+
+        actualizar_otro()
+        resultado = {"especie": None}
+
+        def aceptar(_evento=None):
+            seleccion = lista.curselection()
+            if not seleccion:
+                messagebox.showwarning(
+                    "Selecciona una especie",
+                    "Selecciona una especie de la lista.",
+                    parent=dialogo,
+                )
+                return
+            especie = opciones[seleccion[0]]
+            if especie == "otro":
+                especie = entrada_otro.get().strip()
+                if not especie:
+                    messagebox.showwarning(
+                        "Falta la especie",
+                        "Escribe el nombre de la especie.",
+                        parent=dialogo,
+                    )
+                    entrada_otro.focus_set()
+                    return
+            resultado["especie"] = especie
+            dialogo.destroy()
+
+        botones = ttk.Frame(marco)
+        botones.grid(row=4, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(botones, text="Cancelar", command=dialogo.destroy).pack(
+            side="right", padx=(6, 0)
+        )
+        ttk.Button(botones, text="Aceptar", command=aceptar).pack(side="right")
+        lista.bind("<<ListboxSelect>>", actualizar_otro)
+        lista.bind("<Double-Button-1>", aceptar)
+        dialogo.bind("<Return>", aceptar)
+        dialogo.bind("<Escape>", lambda _evento: dialogo.destroy())
+        dialogo.protocol("WM_DELETE_WINDOW", dialogo.destroy)
+        lista.focus_set()
+        self.wait_window(dialogo)
+        return resultado["especie"]
 
     def _seleccionar_caja(self, x, y):
         ancho_original, alto_original = self.tamano_original
@@ -1164,20 +1272,8 @@ class Revisor(tk.Tk):
             else inicio["coordenadas"]
         )
         nombre_original = caja["nombre"]
-        nombre = simpledialog.askstring(
-            "Modificar caja",
-            "Indica el nombre o clase de la caja:",
-            initialvalue=nombre_original,
-            parent=self,
-        )
+        nombre = self._seleccionar_especie("Modificar caja", nombre_original)
         if nombre is None:
-            self._actualizar_zoom()
-            return
-        nombre = nombre.strip()
-        if not nombre:
-            messagebox.showwarning(
-                "Nombre vacío", "Escribe un nombre para la caja.", parent=self
-            )
             self._actualizar_zoom()
             return
 
