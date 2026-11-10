@@ -12,16 +12,16 @@ EXTENSIONES = {".bmp"}
 LOGOS = ["logo-ur.png", "logo-seris.png"]
 ALTO_LOGO = 48  
 COLUMNAS = [
-    "imagen",
-    "caja_id",
-    "grano_predicho",
-    "confianza_grano",
-    "x1",
-    "y1",
-    "x2",
-    "y2",
-    "grano_corregido",
-    "revision_completada",
+    "nombreImagen",
+    "nombreImagen_numeroGrano",
+    "origen",
+    "ymin",
+    "xmin",
+    "ymax",
+    "xmax",
+    "prediccionModelo",
+    "prediccionUsuario",
+    "estado",
 ]
 
 
@@ -116,11 +116,14 @@ class Revisor(tk.Tk):
 
         self.modelo = cargar_modelo()
         self.cache_pred = {}   # ruta relativa -> (etiqueta, confianza, detecciones)
-        self.resultados = {}   # ruta relativa -> dict con COLUMNAS
+        self.resultados = {}   # clasificación general de imágenes en esta sesión
         self.detecciones_pred_csv = {}  # predicciones originales por imagen
         self.cajas = {}        # ruta relativa -> cajas manuales
         self.cajas_eliminadas = {}  # ruta relativa -> índices de detecciones
         self.cajas_modificadas = {}  # ruta relativa -> cambios por id de detección
+        self.cajas_usuario_eliminadas = {}
+        self._legacy_caja_ids = {}
+        self._csv_unificado = False
         self._dibujando_caja = False
         self._eliminando_caja = False
         self._editando_caja = False
@@ -149,7 +152,60 @@ class Revisor(tk.Tk):
     def _cargar_csv(self):
         if self.csv_path.exists():
             with open(self.csv_path, newline="", encoding="utf-8") as f:
-                for fila in csv.DictReader(f):
+                lector = csv.DictReader(f)
+                if lector.fieldnames == COLUMNAS:
+                    self._csv_unificado = True
+                    for fila in lector:
+                        rel = fila["nombreImagen"]
+                        numero = self._numero_grano(
+                            rel, fila["nombreImagen_numeroGrano"]
+                        )
+                        caja = {
+                            "nombre": (
+                                fila["prediccionModelo"]
+                                or fila["prediccionUsuario"]
+                            ),
+                            "x1": int(fila["xmin"]),
+                            "y1": int(fila["ymin"]),
+                            "x2": int(fila["xmax"]),
+                            "y2": int(fila["ymax"]),
+                            "numero_grano": numero,
+                        }
+                        if fila["origen"] == "modelo":
+                            indice = numero - 1
+                            caja_id = f"modelo:{indice}"
+                            caja.update({"indice": indice, "caja_id": caja_id})
+                            self.detecciones_pred_csv.setdefault(rel, []).append(
+                                caja
+                            )
+                            if fila["estado"] == "eliminada":
+                                self.cajas_eliminadas.setdefault(rel, set()).add(
+                                    caja_id
+                                )
+                            elif fila["estado"] == "modificada":
+                                self.cajas_modificadas.setdefault(rel, {})[
+                                    caja_id
+                                ] = {
+                                    "nombre": (
+                                        fila["prediccionUsuario"]
+                                        or caja["nombre"]
+                                    ),
+                                    "x1": caja["x1"],
+                                    "y1": caja["y1"],
+                                    "x2": caja["x2"],
+                                    "y2": caja["y2"],
+                                }
+                        elif fila["origen"] == "usuario":
+                            if fila["estado"] == "eliminada":
+                                self.cajas_usuario_eliminadas.setdefault(
+                                    rel, []
+                                ).append(caja)
+                            else:
+                                caja["estado"] = fila["estado"]
+                                self.cajas.setdefault(rel, []).append(caja)
+                    return
+
+                for fila in lector:
                     rel = fila["imagen"]
                     revision_completada = fila.get("revision_completada")
                     if revision_completada is not None:
@@ -173,6 +229,7 @@ class Revisor(tk.Tk):
                     if fila.get("prediccion") or revision_completada is not None:
                         self.detecciones_pred_csv.setdefault(rel, [])
                     if nombre_predicho:
+                        indice = len(self.detecciones_pred_csv.setdefault(rel, []))
                         caja = {
                             "nombre": nombre_predicho,
                             "confianza": fila.get("confianza_grano", ""),
@@ -180,10 +237,17 @@ class Revisor(tk.Tk):
                             "y1": int(fila["y1"]),
                             "x2": int(fila["x2"]),
                             "y2": int(fila["y2"]),
+                            "indice": indice,
                         }
-                        caja["caja_id"] = fila.get("caja_id") or (
-                            self._id_caja_modelo(caja)
-                        )
+                        id_anterior = fila.get("caja_id") or json.dumps([
+                            caja["nombre"], caja["x1"], caja["y1"],
+                            caja["x2"], caja["y2"],
+                        ], ensure_ascii=False)
+                        caja_id = f"modelo:{indice}"
+                        self._legacy_caja_ids.setdefault(rel, {})[
+                            id_anterior
+                        ] = caja_id
+                        caja["caja_id"] = caja_id
                         self.detecciones_pred_csv.setdefault(rel, []).append({
                             **caja,
                             "nombre_corregido": (
@@ -192,55 +256,56 @@ class Revisor(tk.Tk):
                         })
 
     def _cargar_cajas(self):
+        if self._csv_unificado:
+            return
         if not self.csv_cajas_path.exists():
             return
         with open(self.csv_cajas_path, newline="", encoding="utf-8") as f:
             for fila in csv.DictReader(f):
-                self.cajas.setdefault(fila["imagen"], []).append({
+                rel = fila["imagen"]
+                caja = {
                     "nombre": fila["nombre"],
                     "x1": int(fila["x1"]),
                     "y1": int(fila["y1"]),
                     "x2": int(fila["x2"]),
                     "y2": int(fila["y2"]),
-                })
+                    "estado": "creada",
+                }
+                caja["numero_grano"] = self._siguiente_numero_grano(rel)
+                self.cajas.setdefault(rel, []).append(caja)
 
     def _guardar_cajas(self):
-        columnas = ["imagen", "nombre", "x1", "y1", "x2", "y2"]
-        with open(self.csv_cajas_path, "w", newline="", encoding="utf-8") as f:
-            escritor = csv.DictWriter(f, fieldnames=columnas)
-            escritor.writeheader()
-            for ruta in self.imagenes:
-                rel = self._rel(ruta)
-                for caja in self.cajas.get(rel, []):
-                    escritor.writerow({"imagen": rel, **caja})
+        self._guardar_csv()
 
     def _cargar_cajas_eliminadas(self):
+        if self._csv_unificado:
+            return
         if not self.csv_cajas_eliminadas_path.exists():
             return
         with open(self.csv_cajas_eliminadas_path, newline="", encoding="utf-8") as f:
             for fila in csv.DictReader(f):
-                self.cajas_eliminadas.setdefault(fila["imagen"], set()).add(
-                    fila["caja_id"]
+                rel = fila["imagen"]
+                caja_id = self._legacy_caja_ids.get(rel, {}).get(
+                    fila["caja_id"], fila["caja_id"]
                 )
+                self.cajas_eliminadas.setdefault(rel, set()).add(caja_id)
 
     def _guardar_cajas_eliminadas(self):
-        with open(
-            self.csv_cajas_eliminadas_path, "w", newline="", encoding="utf-8"
-        ) as f:
-            escritor = csv.DictWriter(f, fieldnames=["imagen", "caja_id"])
-            escritor.writeheader()
-            for ruta in self.imagenes:
-                rel = self._rel(ruta)
-                for indice in sorted(self.cajas_eliminadas.get(rel, set())):
-                    escritor.writerow({"imagen": rel, "caja_id": indice})
+        self._guardar_csv()
 
     def _cargar_cajas_modificadas(self):
+        if self._csv_unificado:
+            return
         if not self.csv_cajas_modificadas_path.exists():
             return
         with open(self.csv_cajas_modificadas_path, newline="", encoding="utf-8") as f:
             for fila in csv.DictReader(f):
+                rel = fila["imagen"]
+                caja_id = self._legacy_caja_ids.get(rel, {}).get(
+                    fila["caja_id"], fila["caja_id"]
+                )
                 self.cajas_modificadas.setdefault(fila["imagen"], {})[
-                    fila["caja_id"]
+                    caja_id
                 ] = {
                     "nombre": fila["nombre"],
                     "x1": int(fila["x1"]),
@@ -250,24 +315,45 @@ class Revisor(tk.Tk):
                 }
 
     def _guardar_cajas_modificadas(self):
-        columnas = ["imagen", "caja_id", "nombre", "x1", "y1", "x2", "y2"]
-        with open(
-            self.csv_cajas_modificadas_path, "w", newline="", encoding="utf-8"
-        ) as f:
-            escritor = csv.DictWriter(f, fieldnames=columnas)
-            escritor.writeheader()
-            for ruta in self.imagenes:
-                rel = self._rel(ruta)
-                for caja_id, caja in self.cajas_modificadas.get(rel, {}).items():
-                    escritor.writerow({
-                        "imagen": rel,
-                        "caja_id": caja_id,
-                        **caja,
-                    })
+        self._guardar_csv()
+
+    @staticmethod
+    def _numero_grano(rel, identificador):
+        prefijo = f"{rel}_"
+        if not identificador.startswith(prefijo):
+            raise ValueError(
+                f"Identificador de caja no válido para {rel}: {identificador}"
+            )
+        numero = int(identificador[len(prefijo):])
+        if numero < 1:
+            raise ValueError(f"Número de grano no válido: {identificador}")
+        return numero
+
+    def _siguiente_numero_grano(self, rel):
+        numeros = [
+            int(deteccion.get("indice", indice)) + 1
+            for indice, deteccion in enumerate(
+                self.detecciones_pred_csv.get(rel, [])
+            )
+        ]
+        cajas_usuario = (
+            self.cajas.get(rel, [])
+            + self.cajas_usuario_eliminadas.get(rel, [])
+        )
+        numeros.extend(
+            caja["numero_grano"]
+            for caja in cajas_usuario
+            if "numero_grano" in caja
+        )
+        return max(numeros, default=0) + 1
 
     @staticmethod
     def _id_caja_modelo(deteccion):
-        return deteccion.get("caja_id") or json.dumps([
+        if deteccion.get("caja_id"):
+            return deteccion["caja_id"]
+        if "indice" in deteccion:
+            return f"modelo:{deteccion['indice']}"
+        return json.dumps([
             deteccion["nombre"],
             deteccion["x1"],
             deteccion["y1"],
@@ -281,47 +367,66 @@ class Revisor(tk.Tk):
             w.writeheader()
             for ruta in self.imagenes:  # mantiene el orden del dataset
                 rel = self._rel(ruta)
-                if rel in self.cache_pred:
-                    predicciones = self.detecciones_pred_csv.get(rel, [])
-                elif rel in self.detecciones_pred_csv:
-                    predicciones = self.detecciones_pred_csv[rel]
-                elif rel in self.resultados:
-                    predicciones = []
-                else:
-                    continue
-
-                revision_completada = str(rel in self.resultados)
-                if not predicciones:
-                    w.writerow({
-                        "imagen": rel,
-                        "revision_completada": revision_completada,
-                    })
-                    continue
-                for deteccion in predicciones:
+                predicciones = self.detecciones_pred_csv.get(rel, [])
+                for indice, deteccion in enumerate(predicciones):
                     caja_id = deteccion.get("caja_id") or self._id_caja_modelo(
                         deteccion
                     )
                     modificacion = self.cajas_modificadas.get(rel, {}).get(
                         caja_id, {}
                     )
-                    nombre_corregido = (
-                        modificacion.get("nombre")
-                        or deteccion.get("nombre_corregido")
-                        or ""
+                    numero = int(deteccion.get("indice", indice)) + 1
+                    caja = {**deteccion, **modificacion}
+                    modificada = any(
+                        caja[clave] != deteccion[clave]
+                        for clave in ("nombre", "x1", "y1", "x2", "y2")
                     )
-                    if nombre_corregido == deteccion["nombre"]:
-                        nombre_corregido = ""
+                    estado = (
+                        "eliminada"
+                        if caja_id in self.cajas_eliminadas.get(rel, set())
+                        else "modificada"
+                        if modificada
+                        else "Correcta"
+                    )
                     w.writerow({
-                        "imagen": rel,
-                        "caja_id": caja_id,
-                        "grano_predicho": deteccion["nombre"],
-                        "confianza_grano": deteccion["confianza"],
-                        **{
-                            clave: deteccion[clave]
-                            for clave in ("x1", "y1", "x2", "y2")
-                        },
-                        "grano_corregido": nombre_corregido,
-                        "revision_completada": revision_completada,
+                        "nombreImagen": rel,
+                        "nombreImagen_numeroGrano": f"{rel}_{numero}",
+                        "origen": "modelo",
+                        "ymin": caja["y1"],
+                        "xmin": caja["x1"],
+                        "ymax": caja["y2"],
+                        "xmax": caja["x2"],
+                        "prediccionModelo": deteccion["nombre"],
+                        "prediccionUsuario": (
+                            modificacion.get("nombre", "")
+                            if modificacion.get("nombre") != deteccion["nombre"]
+                            else ""
+                        ),
+                        "estado": estado,
+                    })
+                cajas_usuario = [
+                    (caja, caja.get("estado", "creada"))
+                    for caja in self.cajas.get(rel, [])
+                ] + [
+                    (caja, "eliminada")
+                    for caja in self.cajas_usuario_eliminadas.get(rel, [])
+                ]
+                for caja, estado in sorted(
+                    cajas_usuario,
+                    key=lambda elemento: elemento[0]["numero_grano"],
+                ):
+                    numero = caja["numero_grano"]
+                    w.writerow({
+                        "nombreImagen": rel,
+                        "nombreImagen_numeroGrano": f"{rel}_{numero}",
+                        "origen": "usuario",
+                        "ymin": caja["y1"],
+                        "xmin": caja["x1"],
+                        "ymax": caja["y2"],
+                        "xmax": caja["x2"],
+                        "prediccionModelo": "",
+                        "prediccionUsuario": caja["nombre"],
+                        "estado": estado,
                     })
 
     def _primera_pendiente(self) -> int:
@@ -809,16 +914,21 @@ class Revisor(tk.Tk):
         if tipo == "modelo":
             caja_id = self._id_caja_modelo(caja)
             eliminadas.add(caja_id)
-            ruta_guardado = self.csv_cajas_eliminadas_path
+            ruta_guardado = self.csv_path
             guardar = self._guardar_cajas_eliminadas
             revertir = lambda: eliminadas.remove(caja_id)
         else:
             indice_caja = cajas_manuales.index(caja)
             caja_eliminada = cajas_manuales.pop(indice_caja)
-            ruta_guardado = self.csv_cajas_path
+            eliminadas_usuario = self.cajas_usuario_eliminadas.setdefault(
+                rel, []
+            )
+            eliminadas_usuario.append(caja_eliminada.copy())
+            ruta_guardado = self.csv_path
             guardar = self._guardar_cajas
 
             def revertir():
+                eliminadas_usuario.pop()
                 cajas_manuales.insert(indice_caja, caja_eliminada)
 
         try:
@@ -882,6 +992,10 @@ class Revisor(tk.Tk):
             "y1": round(y1 * alto_original / self.imagen_actual.height),
             "x2": round(x2 * ancho_original / self.imagen_actual.width),
             "y2": round(y2 * alto_original / self.imagen_actual.height),
+            "estado": "creada",
+            "numero_grano": self._siguiente_numero_grano(
+                self._rel(self.imagenes[self.indice])
+            ),
         }
         rel = self._rel(self.imagenes[self.indice])
         self.cajas.setdefault(rel, []).append(caja)
@@ -895,7 +1009,7 @@ class Revisor(tk.Tk):
             self.cajas[rel].pop()
             messagebox.showerror(
                 "Error al guardar",
-                f"No se pudieron guardar las cajas en {self.csv_cajas_path}:\n{error}",
+                f"No se pudieron guardar las cajas en {self.csv_path}:\n{error}",
                 parent=self,
             )
         self._actualizar_zoom()
@@ -1084,10 +1198,11 @@ class Revisor(tk.Tk):
                 **dict(zip(("x1", "y1", "x2", "y2"), coordenadas_nuevas)),
             }
             guardar = self._guardar_cajas_modificadas
-            ruta_guardado = self.csv_cajas_modificadas_path
+            ruta_guardado = self.csv_path
         else:
+            caja["estado"] = "modificada"
             guardar = self._guardar_cajas
-            ruta_guardado = self.csv_cajas_path
+            ruta_guardado = self.csv_path
         try:
             guardar()
         except OSError as error:
