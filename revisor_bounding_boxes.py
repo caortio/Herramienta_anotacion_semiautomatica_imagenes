@@ -514,6 +514,8 @@ class Revisor(tk.Tk):
 
         self.lbl_nombre = ttk.Label(marco_img, anchor="center")
         self.lbl_nombre.grid(row=3, column=0, columnspan=2, pady=(8, 0))
+        self.lbl_fecha = ttk.Label(marco_img, anchor="center")
+        self.lbl_fecha.grid(row=4, column=0, columnspan=2, pady=(2, 0))
 
         # Derecha: clasificación y controles
         marco = ttk.Frame(self, padding=20)
@@ -1338,6 +1340,7 @@ class Revisor(tk.Tk):
             ruta = self.imagenes[self.indice]
             rel = self._rel(ruta)
             self.lbl_nombre.configure(text=rel)
+            self.lbl_fecha.configure(text=f"Fecha: ")
             self.lbl_progreso.configure(
                 text=f"Imagen {self.indice + 1} de {len(self.imagenes)}"
             )
