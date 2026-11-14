@@ -1,8 +1,8 @@
 # TFG
 - Botón para añadir nueva imagen en la app
-- Scrollbars para moverse por la imagen al hacer zoom
-- Botón para añadir nuevo grano de polen (caja y tipo)
-- Botón para eliminar caja de polen
-- Reentrenar el modelo con giros y cambios de brillo
 - Mirar tema de alojar en servidor
 - MEMORIA: documentar OpenCV
+- Revisar configuración de tildes en las cajas
+- Añadir las nuevas especies a la lista
+- Gestionar el tema de la fecha (creo que sería bueno meter el nombre de la carpeta como columna de la tabla)
+- Revisar el funcionamiento del botón modificar
