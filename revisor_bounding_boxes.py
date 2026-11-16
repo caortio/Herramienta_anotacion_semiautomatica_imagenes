@@ -7,7 +7,7 @@ from tkinter import filedialog, messagebox, ttk
 from ultralytics import YOLO
 from PIL import Image, ImageDraw, ImageTk
 
-EXTENSIONES = {".bmp"}
+EXTENSIONES = {".bmp", ".png"}
 
 LOGOS = ["logo-ur.png", "logo-seris.png"]
 ALTO_LOGO = 48  
@@ -24,14 +24,22 @@ COLUMNAS = [
     "estado",
 ]
 ESPECIES_POLEN = (
+    "alnus",
+    "alternaria", 
+    "artemisa",
     "betula",
+    "carex",
+    "castaño",
+    "chenopodium",
     "cupressus",
     "gramineas",
-    "olmo",
+    "ericacea",
     "pino",
     "platanus",
+    "phoenix",
     "populus",
     "quercus",
+    "ulmus",
     "urticacea",
     "compuesto",
     "otro",
@@ -43,7 +51,7 @@ ESPECIES_POLEN = (
 # --------------------------------------------------------------------------
 def cargar_modelo():
     """Carga tu modelo YOLO de clasificación una sola vez."""
-    ruta_modelo = "C:/Users/ortol/OneDrive/Documentos/Curso 6/TFG Infor/Aplicacion/best.pt"
+    ruta_modelo = "C:/Users/ortol/OneDrive/Documentos/Curso 6/TFG Infor/Aplicacion/bestClodsaTCD.pt"
     
     try:
         modelo = YOLO(ruta_modelo)
