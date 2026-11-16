@@ -114,7 +114,7 @@ class Revisor(tk.Tk):
     def __init__(self, carpeta: Path, csv_path: Path):
         super().__init__()
         self.title("Herramienta de soporte a la clasificación")
-        self.geometry("1100x640")
+        self.geometry("1100x600")
 
         self.carpeta = carpeta
         self.csv_path = csv_path
@@ -458,12 +458,12 @@ class Revisor(tk.Tk):
 
     # -------------------------------- UI ----------------------------------
     def _construir_ui(self):
-        self.columnconfigure(0, weight=6) #Ancho de columna de la imagen
-        self.columnconfigure(1, weight=4) #Ancho de columna de la clasificación
+        self.columnconfigure(0, weight=12) #Ancho de columna de la imagen
+        self.columnconfigure(1, weight=2) #Ancho de columna de la clasificación
         self.rowconfigure(0, weight=1)
 
         # Izquierda: imagen
-        marco_img = ttk.Frame(self, padding=10)
+        marco_img = ttk.Frame(self, padding=(5,5,0,5))
         marco_img.grid(row=0, column=0, sticky="nsew")
         marco_img.rowconfigure(0, weight=1)
         marco_img.columnconfigure(0, weight=1)
@@ -546,71 +546,48 @@ class Revisor(tk.Tk):
             self._logos.append(foto)
             ttk.Label(marco_logos, image=foto).pack(side="left", padx=(10,0))
 
-        # Botones
-        ttk.Label(marco, text="Clasificación del modelo:", font=("TkDefaultFont", 11)).grid(row=1, column=0, sticky="w", pady=(25, 0))
-        self.lbl_pred = ttk.Label(marco, font=("TkDefaultFont", 22, "bold"),  wraplength=380)
-        self.lbl_pred.grid(row=2, column=0, sticky="w", pady=(5, 0))
-        self.lbl_conf = ttk.Label(marco)
-        self.lbl_conf.grid(row=3, column=0, sticky="w")
+        # Botones para editar cajas
+        botones_cajas = ttk.Frame(marco)
+        botones_cajas.grid(row=1, column=0, sticky="ew", pady=(10, 2))
 
-        botones = ttk.Frame(marco)
-        botones.grid(row=4, column=0, sticky="ew", pady=30)
-        botones.columnconfigure((0, 1), weight=1)
-        self.btn_ok = ttk.Button(botones, text="✔ Correcta (C)", command=self.marcar_correcta)
-        self.btn_ok.grid(row=0, column=0, sticky="ew", padx=(0, 5), ipady=8)
-        self.btn_ko = ttk.Button(botones, text="✘ Incorrecta (I)", command=self.marcar_incorrecta)
-        self.btn_ko.grid(row=0, column=1, sticky="ew", padx=(5, 0), ipady=8)
+        self.btn_caja = ttk.Button(
+            botones_cajas,
+            text="Nueva caja (N)",
+            command=self._alternar_dibujo_caja,
+            width=20
+        )
+        self.btn_caja.grid(row=2, column=0, sticky="ew", pady=(5, 5))
 
-        ttk.Label(marco, text="Clasificación adecuada:").grid(row=5, column=0, sticky="w")
-        self.var_correccion = tk.StringVar()
-        self.entry = ttk.Entry(marco, textvariable=self.var_correccion,
-                               font=("TkDefaultFont", 12), state="disabled")
-        self.entry.grid(row=6, column=0, sticky="ew", pady=(5, 5))
-        self.btn_confirmar = ttk.Button(marco, text="Confirmar corrección (Enter)",
-                                            command=self.confirmar_correccion, state="disabled")
-        self.btn_confirmar.grid(row=7, column=0, sticky="ew")
+        self.btn_eliminar_caja = ttk.Button(
+            botones_cajas,
+            text="Eliminar caja (E)",
+            command=self._alternar_eliminar_caja,
+            width=20
+        )
+        self.btn_eliminar_caja.grid(row=4, column=0, sticky="ew", padx=5, pady=(5, 5))
 
+        self.btn_modificar_caja = ttk.Button(
+            botones_cajas,
+            text="Modificar caja (M)",
+            command=self._alternar_edicion_caja,
+            width=20
+        )
+        self.btn_modificar_caja.grid(row=6, column=0, sticky="ew", padx=(5, 0), pady=(5, 5))
+
+        self.lbl_estado = ttk.Label(marco, foreground="gray")
+        self.lbl_estado.grid(row=7, column=0, sticky="w", pady=(5, 5))
+
+        # Botones para avanzar y retroceder en las imágenes
         nav = ttk.Frame(marco)
         nav.grid(row=8, column=0, sticky="ew", pady=(40, 0))
         nav.columnconfigure((0, 1), weight=1)
         ttk.Button(nav, text="← Anterior", command=self.anterior).grid(row=0, column=0, sticky="ew", padx=(0, 5))
         ttk.Button(nav, text="Siguiente →", command=self.siguiente).grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
-        # Botones para editar cajas
-        botones_cajas = ttk.Frame(marco)
-        botones_cajas.grid(row=9, column=0, sticky="ew", pady=(10, 0))
-        botones_cajas.columnconfigure((0, 1, 2), weight=1)
 
-        self.btn_caja = ttk.Button(
-            botones_cajas,
-            text="Nueva caja (N)",
-            command=self._alternar_dibujo_caja
-        )
-        self.btn_caja.grid(row=0, column=0, sticky="ew", padx=(0, 5))
-
-        self.btn_eliminar_caja = ttk.Button(
-            botones_cajas,
-            text="Eliminar caja (E)",
-            command=self._alternar_eliminar_caja
-        )
-        self.btn_eliminar_caja.grid(row=0, column=1, sticky="ew", padx=5)
-
-        self.btn_modificar_caja = ttk.Button(
-            botones_cajas,
-            text="Modificar caja (M)",
-            command=self._alternar_edicion_caja
-        )
-        self.btn_modificar_caja.grid(row=0, column=2, sticky="ew", padx=(5, 0))
-
-        self.lbl_estado = ttk.Label(marco, foreground="gray")
-        self.lbl_estado.grid(row=10, column=0, sticky="w", pady=(8, 0))
         # ------------------------------------------
 
         # Atajos (se ignoran mientras se escribe en el campo de texto)
-        self.bind("<Key-c>", lambda e: self._atajo(self.marcar_correcta))
-        self.bind("<Key-C>", lambda e: self._atajo(self.marcar_correcta))
-        self.bind("<Key-i>", lambda e: self._atajo(self.marcar_incorrecta))
-        self.bind("<Key-I>", lambda e: self._atajo(self.marcar_incorrecta))
         self.bind("<Key-n>", lambda e: self._atajo(self._alternar_dibujo_caja))
         self.bind("<Key-N>", lambda e: self._atajo(self._alternar_dibujo_caja))
         self.bind("<Key-e>", lambda e: self._atajo(self._alternar_eliminar_caja))
@@ -619,7 +596,6 @@ class Revisor(tk.Tk):
         self.bind("<Key-M>", lambda e: self._atajo(self._alternar_edicion_caja))
         self.bind("<Left>", lambda e: self._atajo(self.anterior))
         self.bind("<Right>", lambda e: self._atajo(self.siguiente))
-        self.entry.bind("<Return>", lambda e: self.confirmar_correccion())
 
     def _cargar_logo(self, ruta_logo):
         ruta = Path(ruta_logo)
