@@ -143,6 +143,8 @@ class Revisor(tk.Tk):
         self.cajas_eliminadas = {}  # ruta relativa -> índices de detecciones
         self.cajas_modificadas = {}  # ruta relativa -> cambios por id de detección
         self.cajas_usuario_eliminadas = {}
+        self.tamanos_imagenes = {}  # ruta relativa -> (ancho, alto)
+        self.clases_yolo = list(ESPECIES_POLEN)
         self._legacy_caja_ids = {}
         self._csv_unificado = False
         self._dibujando_caja = False
@@ -450,6 +452,103 @@ class Revisor(tk.Tk):
                         "estado": estado,
                     })
 
+        # Exportar anotaciones en formato YOLO junto a cada imagen
+        self._guardar_yolo()
+
+    def _obtener_tamano_imagen(self, ruta: Path, rel: str) -> tuple[int, int]:
+        if rel not in self.tamanos_imagenes:
+            with Image.open(ruta) as img:
+                self.tamanos_imagenes[rel] = img.size
+        return self.tamanos_imagenes[rel]
+
+    def _obtener_id_clase_yolo(self, nombre_especie: str) -> int:
+        nombre = nombre_especie.strip()
+        if nombre not in self.clases_yolo:
+            self.clases_yolo.append(nombre)
+        return self.clases_yolo.index(nombre)
+
+    def _guardar_yolo(self):
+        """Genera un archivo .txt en formato YOLO en la misma carpeta de cada imagen."""
+        for ruta in self.imagenes:
+            rel = self._rel(ruta)
+            tiene_predicciones = rel in self.detecciones_pred_csv
+            tiene_cajas_usuario = bool(
+                self.cajas.get(rel) or self.cajas_usuario_eliminadas.get(rel)
+            )
+
+            # Solo generar .txt para imágenes que ya han sido evaluadas o anotadas
+            if not tiene_predicciones and not tiene_cajas_usuario:
+                continue
+
+            ancho_img, alto_img = self._obtener_tamano_imagen(ruta, rel)
+            if ancho_img <= 0 or alto_img <= 0:
+                continue
+
+            lineas_yolo = []
+            eliminadas = self.cajas_eliminadas.get(rel, set())
+
+            # 1. Cajas procedentes del modelo (originales o modificadas, nunca eliminadas)
+            for deteccion in self.detecciones_pred_csv.get(rel, []):
+                caja_id = deteccion.get("caja_id") or self._id_caja_modelo(deteccion)
+                if caja_id in eliminadas:
+                    continue
+
+                modificacion = self.cajas_modificadas.get(rel, {}).get(caja_id, {})
+                caja = {**deteccion, **modificacion}
+
+                especie_final = (
+                    modificacion.get("nombre")
+                    if modificacion.get("nombre")
+                    else deteccion["nombre"]
+                )
+                class_id = self._obtener_id_clase_yolo(especie_final)
+                lineas_yolo.append(
+                    self._formatear_linea_yolo(
+                        class_id, caja["x1"], caja["y1"], caja["x2"], caja["y2"],
+                        ancho_img, alto_img
+                    )
+                )
+
+            # 2. Cajas creadas o modificadas manualmente por el usuario (activas)
+            for caja in self.cajas.get(rel, []):
+                if caja.get("estado") == "eliminada":
+                    continue
+                class_id = self._obtener_id_clase_yolo(caja["nombre"])
+                lineas_yolo.append(
+                    self._formatear_linea_yolo(
+                        class_id, caja["x1"], caja["y1"], caja["x2"], caja["y2"],
+                        ancho_img, alto_img
+                    )
+                )
+
+            # Guardar el .txt en la misma carpeta y con el mismo nombre base que la imagen
+            txt_path = ruta.with_suffix(".txt")
+            with open(txt_path, "w", encoding="utf-8") as f_txt:
+                f_txt.write("\n".join(lineas_yolo) + ("\n" if lineas_yolo else ""))
+
+        # Guardar el listado de clases en la carpeta raíz del dataset
+        classes_path = self.carpeta / "classes.txt"
+        with open(classes_path, "w", encoding="utf-8") as f_cls:
+            f_cls.write("\n".join(self.clases_yolo) + "\n")
+
+    @staticmethod
+    def _formatear_linea_yolo(
+        class_id: int,
+        x1: float, y1: float, x2: float, y2: float,
+        ancho_img: int, alto_img: int
+    ) -> str:
+        x1 = max(0.0, min(float(x1), float(ancho_img)))
+        y1 = max(0.0, min(float(y1), float(alto_img)))
+        x2 = max(0.0, min(float(x2), float(ancho_img)))
+        y2 = max(0.0, min(float(y2), float(alto_img)))
+
+        x_center = ((x1 + x2) / 2.0) / ancho_img
+        y_center = ((y1 + y2) / 2.0) / alto_img
+        width = abs(x2 - x1) / ancho_img
+        height = abs(y2 - y1) / alto_img
+
+        return f"{class_id} {x_center:.6f} {y_center:.6f} {width:.6f} {height:.6f}"
+
     def _primera_pendiente(self) -> int:
         for i, ruta in enumerate(self.imagenes):
             if self._rel(ruta) not in self.resultados:
@@ -584,9 +683,6 @@ class Revisor(tk.Tk):
         ttk.Button(nav, text="← Anterior", command=self.anterior).grid(row=0, column=0, sticky="ew", padx=(0, 5))
         ttk.Button(nav, text="Siguiente →", command=self.siguiente).grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
-
-        # ------------------------------------------
-
         # Atajos (se ignoran mientras se escribe en el campo de texto)
         self.bind("<Key-n>", lambda e: self._atajo(self._alternar_dibujo_caja))
         self.bind("<Key-N>", lambda e: self._atajo(self._alternar_dibujo_caja))
@@ -611,26 +707,23 @@ class Revisor(tk.Tk):
             return None
 
     def _atajo(self, accion):
-        if self.focus_get() is not self.entry:
+        if not hasattr(self, "entry") or self.focus_get() is not self.entry:
             accion()
-# ------------------------------ zoom ---------------------------------
+
+    # ------------------------------ zoom ---------------------------------
     def ampliar(self):
         self.zoom = min(self.zoom * 1.25, 10.0)
         self._actualizar_zoom()
-
 
     def reducir(self):
         self.zoom = max(self.zoom / 1.25, 0.2)
         self._actualizar_zoom()
 
-
     def restablecer_zoom(self):
         self.zoom = 1.0
         self._actualizar_zoom()
 
-
     def _actualizar_zoom(self):
-
         if self.imagen_actual is None:
             return
 
@@ -641,7 +734,6 @@ class Revisor(tk.Tk):
         escala_x = img.width / ancho_original
         escala_y = img.height / alto_original
 
-        rel = self._rel(self.imagenes[self.indice])
         detecciones = self.cache_pred[rel][2]
         eliminadas = self.cajas_eliminadas.get(rel, set())
         for deteccion in detecciones:
@@ -989,7 +1081,6 @@ class Revisor(tk.Tk):
         self.cajas.setdefault(rel, []).append(caja)
         try:
             self._guardar_cajas()
-            # Marcar predicción como incorrecta automáticamente
             etiqueta, _, _ = self.cache_pred[rel]
             self._registrar(False, etiqueta)
             self._bloquear_correccion()
@@ -1317,20 +1408,22 @@ class Revisor(tk.Tk):
         self._actualizar_zoom()
 
     # ------------------------------ lógica -------------------------------
-    
     def _mostrar(self):
-        # Actualizar contador y nombre de imagen de inmediato para que nunca fallen
         if self.imagenes:
             ruta = self.imagenes[self.indice]
             rel = self._rel(ruta)
             self.lbl_nombre.configure(text=rel)
-            self.lbl_fecha.configure(text=f"Fecha: ")
+            self.lbl_fecha.configure(text="Fecha: ")
             self.lbl_progreso.configure(
                 text=f"Imagen {self.indice + 1} de {len(self.imagenes)}"
             )
 
         ancho_disponible = self.canvas_imagen.winfo_width()
-        alto_disponible = self._alto_max_canvas if self._alto_max_canvas is not None else (self.canvas_imagen.winfo_height() if self.canvas_imagen.winfo_height() > 1 else 500)
+        alto_disponible = (
+            self._alto_max_canvas
+            if self._alto_max_canvas is not None
+            else (self.canvas_imagen.winfo_height() if self.canvas_imagen.winfo_height() > 1 else 500)
+        )
         
         if ancho_disponible <= 1:
             self.after(50, self._mostrar)
@@ -1367,7 +1460,7 @@ class Revisor(tk.Tk):
         try:
             with Image.open(ruta) as original:
                 self.tamano_original = original.size
-            with Image.open(ruta) as original:
+                self.tamanos_imagenes[rel] = original.size
                 img = original.convert("RGB")
             img.thumbnail(
                 (ancho_disponible, alto_disponible),
@@ -1401,17 +1494,21 @@ class Revisor(tk.Tk):
                 parent=self,
             )
 
-        # 3. Actualizar información de clasificación
-        self.lbl_pred.configure(text=etiqueta)
-        self.lbl_conf.configure(
-            text="" if conf is None else f"Confianza: {conf:.1%}"
-        )
-
+        # 3. Actualizar información de clasificación (si existen los widgets)
+        if hasattr(self, "lbl_pred"):
+            self.lbl_pred.configure(text=etiqueta)
+        if hasattr(self, "lbl_conf"):
+            self.lbl_conf.configure(
+                text="" if conf is None else f"Confianza: {conf:.1%}"
+            )
 
     def _bloquear_correccion(self):
-        self.var_correccion.set("")
-        self.entry.configure(state="disabled")
-        self.btn_confirmar.configure(state="disabled")
+        if hasattr(self, "var_correccion"):
+            self.var_correccion.set("")
+        if hasattr(self, "entry"):
+            self.entry.configure(state="disabled")
+        if hasattr(self, "btn_confirmar"):
+            self.btn_confirmar.configure(state="disabled")
 
     def _registrar(self, correcta: bool, final: str):
         ruta = self.imagenes[self.indice]
@@ -1431,11 +1528,15 @@ class Revisor(tk.Tk):
         self.siguiente()
 
     def marcar_incorrecta(self):
-        self.entry.configure(state="normal")
-        self.btn_confirmar.configure(state="normal")
-        self.entry.focus_set()
+        if hasattr(self, "entry"):
+            self.entry.configure(state="normal")
+            self.entry.focus_set()
+        if hasattr(self, "btn_confirmar"):
+            self.btn_confirmar.configure(state="normal")
 
     def confirmar_correccion(self):
+        if not hasattr(self, "var_correccion"):
+            return
         nueva = self.var_correccion.get().strip()
         if not nueva:
             messagebox.showwarning("Falta la clasificación",
