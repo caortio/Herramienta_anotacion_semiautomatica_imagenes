@@ -5,12 +5,13 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from ultralytics import YOLO
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 EXTENSIONES = {".bmp", ".png"}
 
 LOGOS = ["logo-ur.png", "logo-seris.png"]
 ALTO_LOGO = 48  
+FUENTE_ETIQUETAS = ImageFont.truetype("arial.ttf", 12)
 COLUMNAS = [
     "nombreImagen",
     "nombreImagen_numeroGrano",
@@ -51,7 +52,7 @@ ESPECIES_POLEN = (
 # --------------------------------------------------------------------------
 def cargar_modelo():
     """Carga tu modelo YOLO de clasificación una sola vez."""
-    ruta_modelo = "C:/Users/ortol/OneDrive/Documentos/Curso 6/TFG Infor/Aplicacion/bestClodsaTCD.pt"
+    ruta_modelo = "C:/Users/ortol/OneDrive/Documentos/Curso 6/TFG Infor/Aplicacion/best_reentrenadoSilverResultStable.pt"
     
     try:
         modelo = YOLO(ruta_modelo)
@@ -768,6 +769,7 @@ class Revisor(tk.Tk):
                 (coordenadas[0] + 2, max(0, coordenadas[1] - 14)),
                 f'{deteccion["nombre"]} {deteccion["confianza"]:.0%}',
                 fill=color,
+                font=FUENTE_ETIQUETAS,
                 stroke_width=2,
                 stroke_fill="white",
             )
@@ -804,6 +806,7 @@ class Revisor(tk.Tk):
                 (coordenadas[0] + 2, max(0, coordenadas[1] - 14)),
                 caja["nombre"],
                 fill=color,
+                font=FUENTE_ETIQUETAS,
                 stroke_width=2,
                 stroke_fill="white",
             )
