@@ -156,6 +156,7 @@ class Revisor(tk.Tk):
         self._inicio_edicion_caja = None
         self._previsualizacion_edicion = None
         self._caja_seleccionada = None
+        self._cajas_con_especie_seleccionada = set()
         self.tamano_original = None
         self._cargar_csv()
         self._cargar_cajas()
@@ -893,6 +894,7 @@ class Revisor(tk.Tk):
 
     def _alternar_edicion_caja(self):
         self._editando_caja = not self._editando_caja
+        self._cajas_con_especie_seleccionada.clear()
         if self._editando_caja:
             self._dibujando_caja = False
             self._eliminando_caja = False
@@ -1336,34 +1338,55 @@ class Revisor(tk.Tk):
         inicio = self._inicio_edicion_caja
         if inicio is None:
             return
-        x, y = self._coordenada_imagen(evento)
-        ancho_original, alto_original = self.tamano_original
-        x_inicio = inicio["x"] * self.imagen_actual.width / ancho_original
-        y_inicio = inicio["y"] * self.imagen_actual.height / alto_original
-        distancia = (x - x_inicio) ** 2 + (y - y_inicio) ** 2
-        if distancia > (3 / self.zoom) ** 2:
-            self._actualizar_edicion_caja(evento)
-        else:
-            self._previsualizacion_edicion = None
+        self._actualizar_edicion_caja(evento)
         self._inicio_edicion_caja = None
         previsualizacion = self._previsualizacion_edicion
         self._previsualizacion_edicion = None
         caja = inicio["caja"]
+        coordenadas_originales = inicio["coordenadas"]
         coordenadas_nuevas = (
             previsualizacion["coordenadas"]
             if previsualizacion is not None
-            else inicio["coordenadas"]
+            else coordenadas_originales
         )
-        nombre_original = caja["nombre"]
-        nombre = self._seleccionar_especie("Modificar caja", nombre_original)
-        if nombre is None:
+        geometria_modificada = coordenadas_nuevas != coordenadas_originales
+        rel = self._rel(self.imagenes[self.indice])
+        tipo = inicio["tipo"]
+        caja_id = self._id_caja_modelo(caja) if tipo == "modelo" else None
+        identificador = caja_id if tipo == "modelo" else id(caja)
+        clave_caja = (rel, tipo, identificador)
+        if (
+            clave_caja in self._cajas_con_especie_seleccionada
+            and not geometria_modificada
+        ):
+            self.lbl_estado.configure(
+                text=f"Caja seleccionada: {caja['nombre']}. "
+                "Arrastra un borde para cambiar su forma."
+            )
             self._actualizar_zoom()
             return
 
-        rel = self._rel(self.imagenes[self.indice])
-        tipo = inicio["tipo"]
+        nombre_original = caja["nombre"]
+        if clave_caja in self._cajas_con_especie_seleccionada:
+            nombre = nombre_original
+        else:
+            nombre = self._seleccionar_especie(
+                "Modificar caja", nombre_original
+            )
+            if nombre is None:
+                self._actualizar_zoom()
+                return
+
+        if not geometria_modificada and nombre == nombre_original:
+            self._cajas_con_especie_seleccionada.add(clave_caja)
+            self.lbl_estado.configure(
+                text=f"Caja seleccionada: {nombre}. "
+                "Arrastra un borde para cambiar su forma."
+            )
+            self._actualizar_zoom()
+            return
+
         caja_anterior = caja.copy()
-        caja_id = self._id_caja_modelo(caja) if tipo == "modelo" else None
         modificaciones = self.cajas_modificadas.setdefault(rel, {})
         modificacion_anterior = (
             modificaciones.get(caja_id) if caja_id is not None else None
@@ -1399,6 +1422,7 @@ class Revisor(tk.Tk):
             )
             self._actualizar_zoom()
             return
+        self._cajas_con_especie_seleccionada.add(clave_caja)
 
         try:
             etiqueta, _, _ = self.cache_pred[rel]
