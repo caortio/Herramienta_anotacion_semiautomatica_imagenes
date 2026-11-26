@@ -961,7 +961,10 @@ class Revisor(tk.Tk):
         x, y = self._coordenada_imagen(evento)
         x_inicio, y_inicio = self._inicio_caja
         self._rectangulo_temporal = (
-            round(x_inicio), round(y_inicio), round(x), round(y)
+            round(min(x_inicio, x)),
+            round(min(y_inicio, y)),
+            round(max(x_inicio, x)),
+            round(max(y_inicio, y)),
         )
         self._actualizar_zoom()
 
