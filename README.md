@@ -1,8 +1,5 @@
-# TFG
-- Botón para añadir nueva imagen en la app
-- Mirar tema de alojar en servidor
-- MEMORIA: documentar OpenCV
-- Revisar configuración de tildes en las cajas
-- Añadir las nuevas especies a la lista
-- Gestionar el tema de la fecha (creo que sería bueno meter el nombre de la carpeta como columna de la tabla)
-- Revisar el funcionamiento del botón modificar
+# Aplicación de anotación semi-automática de imágenes de especies de polen
+
+- revisor_bounding_boxes.py --> código de la aplicación de anotación
+- Clodsa.ipynb --> fichero de comparación de métricas para un modelo de detección usando 100 imágenes o 600 imágenes obtenidas por rotaciones y transformaciones realizadas con Clodsa
+- modeloDetección.ipynb --> fichero para entrenar y reentrenar el modelo de detección `yolo26n.pt`.
